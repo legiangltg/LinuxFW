@@ -1,0 +1,15 @@
+[Unit]
+Description=LinuxFW Per-App Netfilter Firewall Daemon
+After=network-pre.target systemd-journald.service
+Wants=network-pre.target
+
+[Service]
+Type=simple
+ExecStart=/usr/local/bin/linuxfw daemon
+ExecReload=/usr/local/bin/linuxfw reload
+Restart=on-failure
+RestartSec=2
+LimitNOFILE=65535
+
+[Install]
+WantedBy=multi-user.target

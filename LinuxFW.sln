@@ -1,0 +1,24 @@
+Microsoft Visual Studio Solution File, Format Version 12.00
+# Visual Studio Version 17
+VisualStudioVersion = 17.0.31903.59
+MinimumVersion = 10.0.40219.1
+Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "LinuxFWController", "LinuxFWController\LinuxFWController.csproj", "{A348E841-D31F-4920-B4E0-800000000001}"
+EndProject
+Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "LinuxFW.Tests", "LinuxFW.Tests\LinuxFW.Tests.csproj", "{A348E841-D31F-4920-B4E0-8004677C0002}"
+EndProject
+Global
+	GlobalSection(SolutionConfigurationPlatforms) = preSolution
+		Debug|Any CPU = Debug|Any CPU
+		Release|Any CPU = Release|Any CPU
+	EndGlobalSection
+	GlobalSection(ProjectConfigurationPlatforms) = postSolution
+		{A348E841-D31F-4920-B4E0-800000000001}.Debug|Any CPU.ActiveCfg = Debug|Any CPU
+		{A348E841-D31F-4920-B4E0-800000000001}.Debug|Any CPU.Build.0 = Debug|Any CPU
+		{A348E841-D31F-4920-B4E0-800000000001}.Release|Any CPU.ActiveCfg = Release|Any CPU
+		{A348E841-D31F-4920-B4E0-800000000001}.Release|Any CPU.Build.0 = Release|Any CPU
+		{A348E841-D31F-4920-B4E0-8004677C0002}.Debug|Any CPU.ActiveCfg = Debug|Any CPU
+		{A348E841-D31F-4920-B4E0-8004677C0002}.Debug|Any CPU.Build.0 = Debug|Any CPU
+		{A348E841-D31F-4920-B4E0-8004677C0002}.Release|Any CPU.ActiveCfg = Release|Any CPU
+		{A348E841-D31F-4920-B4E0-8004677C0002}.Release|Any CPU.Build.0 = Release|Any CPU
+	EndGlobalSection
+EndGlobal

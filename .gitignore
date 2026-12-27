@@ -1,0 +1,17 @@
+# Build & IDE outputs
+bin/
+obj/
+.vs/
+*.user
+*.suo
+*.cache
+*.pdb
+*.exe
+*.dll
+
+# Portable runtime data (SSH profiles, encrypted passwords, logs, history, caches)
+Data/
+*.zip
+*.bak
+*.log
+*.tmp
