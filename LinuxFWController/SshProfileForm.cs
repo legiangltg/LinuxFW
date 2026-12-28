@@ -118,9 +118,18 @@ namespace LinuxFWController
         private SshHostProfile BuildDraftProfile()
         {
             var p = Utils.DeepClone(ResultProfile);
-            p.Name = string.IsNullOrWhiteSpace(txtName.Text) ? txtHost.Text.Trim() : txtName.Text.Trim();
-            p.Host = txtHost.Text.Trim();
-            p.Port = (int)numPort.Value;
+            string newHost = txtHost.Text.Trim();
+            int newPort = (int)numPort.Value;
+            if (!string.Equals(p.Host, newHost, StringComparison.OrdinalIgnoreCase) || p.Port != newPort)
+                p.TrustedHostKeyFingerprint = string.Empty;
+            string newJump = txtJumpHost.Text.Trim();
+            int newJumpPort = (int)numJumpPort.Value;
+            if (!string.Equals(p.JumpHost, newJump, StringComparison.OrdinalIgnoreCase) || p.JumpPort != newJumpPort)
+                p.TrustedJumpHostKeyFingerprint = string.Empty;
+
+            p.Name = string.IsNullOrWhiteSpace(txtName.Text) ? newHost : txtName.Text.Trim();
+            p.Host = newHost;
+            p.Port = newPort;
             p.ProtectedSshPort = (int)numProtectedPort.Value;
             p.Username = string.IsNullOrWhiteSpace(txtUser.Text) ? "root" : txtUser.Text.Trim();
             p.AuthKind = rbKey.Checked ? SshAuthKind.PrivateKey : SshAuthKind.Password;
@@ -151,7 +160,20 @@ namespace LinuxFWController
             try
             {
                 using var cli = new SshLinuxFwClient();
-                await cli.ConnectAsync(temp);
+                await cli.ConnectAsync(temp, onHostKeyChanged: (label, exp, act) =>
+                {
+                    bool trust = false;
+                    this.Invoke((MethodInvoker)(() =>
+                    {
+                        trust = MessageBox.Show(this,
+                            Utils.T($"WARNING: SSH Host Key changed for {label}!\n\nSaved: {exp}\nCurrent: {act}\n\nTrust new key?",
+                                    $"CẢNH BÁO: Khóa SSH của {label} đã thay đổi!\n\nKhóa cũ: {exp}\nKhóa mới: {act}\n\nTin cậy khóa mới?"),
+                            "LinuxFW Controller", MessageBoxButtons.YesNo, MessageBoxIcon.Warning, MessageBoxDefaultButton.Button2) == DialogResult.Yes;
+                    }));
+                    return trust;
+                });
+                ResultProfile.TrustedHostKeyFingerprint = temp.TrustedHostKeyFingerprint;
+                ResultProfile.TrustedJumpHostKeyFingerprint = temp.TrustedJumpHostKeyFingerprint;
                 var r = await cli.RunCommandAsync("uname -sr; (command -v nft >/dev/null 2>&1 && echo nft=ok || echo nft=missing); (command -v linuxfw >/dev/null 2>&1 && /usr/local/bin/linuxfw version || echo linuxfw=not-installed)", asRoot: true, timeoutSec: 12);
                 MessageBox.Show(this, Utils.T($"SSH Connected successfully!\n\n{r.StdOut.Trim()}", $"Kết nối SSH thành công!\n\n{r.StdOut.Trim()}"), "LinuxFW Controller", MessageBoxButtons.OK, MessageBoxIcon.Information);
             }

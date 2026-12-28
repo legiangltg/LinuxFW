@@ -10,12 +10,32 @@ namespace LinuxFWController
 {
     internal sealed class GeoIpCountryDialog : Form
     {
+        private static readonly string[] BuiltInCountries =
+        {
+            "vn - Vietnam",
+            "cn - China",
+            "ru - Russia",
+            "us - United States",
+            "kr - South Korea",
+            "jp - Japan",
+            "sg - Singapore",
+            "de - Germany",
+            "fr - France",
+            "gb - United Kingdom",
+            "tw - Taiwan",
+            "in - India",
+            "br - Brazil",
+            "nl - Netherlands"
+        };
+
         private readonly AppConfig Config;
         private readonly CheckedListBox chkCountries;
-        private readonly TextBox txtCustomCodes, txtPorts;
+        private readonly TextBox txtFilter, txtCustomCodes, txtPorts;
         private readonly ComboBox cmbAction, cmbProto;
         private readonly Label lblStatus;
         private readonly Button btnDownload;
+        private readonly HashSet<string> SelectedEntries = new(StringComparer.OrdinalIgnoreCase);
+        private bool SuppressCheckSync;
 
         public List<LanIpRule> CreatedRules { get; } = new();
 
@@ -28,33 +48,34 @@ namespace LinuxFWController
             this.MaximizeBox = false;
             this.MinimizeBox = false;
             this.StartPosition = FormStartPosition.CenterParent;
-            this.ClientSize = new Size(490, 440);
+            this.ClientSize = new Size(490, 474);
 
             Controls.Add(new Label { Text = Utils.T("Select countries (IPv4 CIDR zones):", "Chọn quốc gia (dải IPv4 CIDR):"), Location = new Point(12, 12), AutoSize = true });
-            chkCountries = new CheckedListBox { Location = new Point(12, 34), Size = new Size(464, 178), CheckOnClick = true };
-            chkCountries.Items.AddRange(new object[]
+            txtFilter = new TextBox { Location = new Point(12, 34), Width = 286 };
+            Utils.SetPlaceholder(txtFilter, Utils.T("Filter country code or name...", "Lọc mã hoặc tên quốc gia..."));
+            txtFilter.TextChanged += (_, _) => PopulateCountryList();
+
+            var btnSelAll = new Button { Text = Utils.T("Select All", "Chọn hết"), Location = new Point(304, 33), Size = new Size(84, 24) };
+            var btnClear = new Button { Text = Utils.T("Clear", "Bỏ hết"), Location = new Point(392, 33), Size = new Size(84, 24) };
+
+            chkCountries = new CheckedListBox { Location = new Point(12, 64), Size = new Size(464, 178), CheckOnClick = true };
+            btnSelAll.Click += (_, _) => { for (int i = 0; i < chkCountries.Items.Count; i++) chkCountries.SetItemChecked(i, true); };
+            btnClear.Click += (_, _) => { SelectedEntries.Clear(); for (int i = 0; i < chkCountries.Items.Count; i++) chkCountries.SetItemChecked(i, false); };
+            chkCountries.ItemCheck += (_, e) =>
             {
-                "vn - Vietnam",
-                "cn - China",
-                "ru - Russia",
-                "us - United States",
-                "kr - South Korea",
-                "jp - Japan",
-                "sg - Singapore",
-                "de - Germany",
-                "fr - France",
-                "gb - United Kingdom",
-                "tw - Taiwan",
-                "in - India",
-                "br - Brazil",
-                "nl - Netherlands"
-            });
+                if (SuppressCheckSync) return;
+                string item = chkCountries.Items[e.Index]?.ToString() ?? "";
+                if (e.NewValue == CheckState.Checked) SelectedEntries.Add(item);
+                else SelectedEntries.Remove(item);
+            };
+            PopulateCountryList();
 
-            Controls.Add(new Label { Text = Utils.T("Extra 2-letter ISO codes (comma-separated):", "Mã quốc gia thêm (vd: ua,id,th):"), Location = new Point(12, 222), AutoSize = true });
-            txtCustomCodes = new TextBox { Location = new Point(12, 242), Width = 464 };
+            Controls.Add(new Label { Text = Utils.T("Extra 2-letter ISO codes (comma-separated):", "Mã quốc gia thêm (vd: ua,id,th):"), Location = new Point(12, 252), AutoSize = true });
+            txtCustomCodes = new TextBox { Location = new Point(12, 272), Width = 464 };
+            Utils.SetPlaceholder(txtCustomCodes, "ua, id, th");
 
-            Controls.Add(new Label { Text = Utils.T("Action:", "Hành động:"), Location = new Point(12, 276), AutoSize = true });
-            cmbAction = new ComboBox { Location = new Point(12, 296), Width = 464, DropDownStyle = ComboBoxStyle.DropDownList };
+            Controls.Add(new Label { Text = Utils.T("Action:", "Hành động:"), Location = new Point(12, 306), AutoSize = true });
+            cmbAction = new ComboBox { Location = new Point(12, 326), Width = 464, DropDownStyle = ComboBoxStyle.DropDownList };
             cmbAction.Items.AddRange(new object[]
             {
                 Utils.T("Block Inbound & Outbound (All Ports)", "Chặn cả Chiều Vào & Chiều Ra (Mọi cổng)"),
@@ -63,29 +84,46 @@ namespace LinuxFWController
             });
             cmbAction.SelectedIndex = 0;
 
-            Controls.Add(new Label { Text = Utils.T("Protocol / Ports (blank = all):", "Giao thức / Cổng (trống = tất cả):"), Location = new Point(12, 328), AutoSize = true });
-            cmbProto = new ComboBox { Location = new Point(12, 348), Width = 120, DropDownStyle = ComboBoxStyle.DropDownList };
+            Controls.Add(new Label { Text = Utils.T("Protocol / Ports (blank = all):", "Giao thức / Cổng (trống = tất cả):"), Location = new Point(12, 358), AutoSize = true });
+            cmbProto = new ComboBox { Location = new Point(12, 378), Width = 120, DropDownStyle = ComboBoxStyle.DropDownList };
             cmbProto.Items.AddRange(new object[] { "any", "tcp", "udp", "tcpudp" });
             cmbProto.SelectedIndex = 0;
-            txtPorts = new TextBox { Location = new Point(140, 348), Width = 336 };
+            txtPorts = new TextBox { Location = new Point(140, 378), Width = 336 };
+            Utils.SetPlaceholder(txtPorts, "80,443");
 
-            lblStatus = new Label { Location = new Point(12, 382), Size = new Size(464, 18), AutoEllipsis = true };
+            lblStatus = new Label { Location = new Point(12, 412), Size = new Size(464, 18), AutoEllipsis = true };
 
-            btnDownload = new Button { Text = Utils.T("Download & Apply", "Tải CIDR & Áp dụng"), Location = new Point(220, 404), Size = new Size(156, 28), Image = AppIcons.AddBitmap, TextImageRelation = TextImageRelation.ImageBeforeText };
+            btnDownload = new Button { Text = Utils.T("Download & Apply", "Tải CIDR & Áp dụng"), Location = new Point(220, 434), Size = new Size(156, 28), Image = AppIcons.AddBitmap, TextImageRelation = TextImageRelation.ImageBeforeText };
             btnDownload.Click += async (_, _) => await DownloadAndBuildAsync();
-            var btnCancel = new Button { Text = Utils.T("Cancel", "Hủy"), DialogResult = DialogResult.Cancel, Location = new Point(384, 404), Size = new Size(92, 28) };
+            var btnCancel = new Button { Text = Utils.T("Cancel", "Hủy"), DialogResult = DialogResult.Cancel, Location = new Point(384, 434), Size = new Size(92, 28) };
+            this.AcceptButton = btnDownload;
             this.CancelButton = btnCancel;
 
-            Controls.AddRange(new Control[] { chkCountries, txtCustomCodes, cmbAction, cmbProto, txtPorts, lblStatus, btnDownload, btnCancel });
+            Controls.AddRange(new Control[] { txtFilter, btnSelAll, btnClear, chkCountries, txtCustomCodes, cmbAction, cmbProto, txtPorts, lblStatus, btnDownload, btnCancel });
             Utils.ApplyTheme(this, cfg);
+        }
+
+        private void PopulateCountryList()
+        {
+            string q = txtFilter.Text.Trim();
+            SuppressCheckSync = true;
+            chkCountries.BeginUpdate();
+            chkCountries.Items.Clear();
+            foreach (var c in BuiltInCountries)
+            {
+                if (q.Length > 0 && c.IndexOf(q, StringComparison.OrdinalIgnoreCase) < 0) continue;
+                int idx = chkCountries.Items.Add(c);
+                if (SelectedEntries.Contains(c)) chkCountries.SetItemChecked(idx, true);
+            }
+            chkCountries.EndUpdate();
+            SuppressCheckSync = false;
         }
 
         private async Task DownloadAndBuildAsync()
         {
             var codes = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-            foreach (var it in chkCountries.CheckedItems)
+            foreach (string s in SelectedEntries)
             {
-                string s = it?.ToString() ?? "";
                 int sp = s.IndexOf(' ');
                 string cc = (sp > 0 ? s.Substring(0, sp) : s).Trim().ToLowerInvariant();
                 if (cc.Length == 2) codes.Add(cc);

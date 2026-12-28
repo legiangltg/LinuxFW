@@ -104,12 +104,8 @@ namespace LinuxFWController
         internal static string ProtectSecret(string plain)
         {
             if (string.IsNullOrEmpty(plain)) return string.Empty;
-            try
-            {
-                byte[] prot = ProtectedData.Protect(Encoding.UTF8.GetBytes(plain), Encoding.ASCII.GetBytes("LinuxFWCtrlV1"), DataProtectionScope.CurrentUser);
-                return "DPAPI:" + Convert.ToBase64String(prot);
-            }
-            catch { return Convert.ToBase64String(Encoding.UTF8.GetBytes(plain)); }
+            byte[] prot = ProtectedData.Protect(Encoding.UTF8.GetBytes(plain), Encoding.ASCII.GetBytes("LinuxFWCtrlV1"), DataProtectionScope.CurrentUser);
+            return "DPAPI:" + Convert.ToBase64String(prot);
         }
 
         internal static string UnprotectSecret(string stored)
@@ -165,6 +161,73 @@ namespace LinuxFWController
             _ => string.Empty
         };
 
+        internal static bool IsIPv6Address(string? addr)
+        {
+            if (string.IsNullOrWhiteSpace(addr)) return false;
+            string clean = addr!.Trim().Trim('[', ']');
+            int slash = clean.IndexOf('/');
+            if (slash > 0) clean = clean.Substring(0, slash);
+            int pct = clean.IndexOf('%');
+            if (pct > 0) clean = clean.Substring(0, pct);
+            if (clean == "::") return true;
+            return IPAddress.TryParse(clean, out var ip) && ip.AddressFamily == AddressFamily.InterNetworkV6;
+        }
+
+        internal static string FormatDockerPortDisplay(DockerPortBinding d)
+        {
+            if (d.HostPort <= 0) return "(none published)";
+            if (IsIPv6Address(d.HostIP))
+            {
+                string cleanHost = (d.HostIP ?? "::").Trim().Trim('[', ']');
+                return $"[IPv6] [{cleanHost}]:{d.HostPort} -> {d.ContainerPort}";
+            }
+            string v4Host = string.IsNullOrWhiteSpace(d.HostIP) ? "0.0.0.0" : d.HostIP.Trim();
+            return $"[IPv4] {v4Host}:{d.HostPort} -> {d.ContainerPort}";
+        }
+
+        internal static string FormatDockerProtoDisplay(DockerPortBinding d)
+        {
+            if (d.HostPort <= 0) return d.Protocol;
+            return $"{d.Protocol} ({(IsIPv6Address(d.HostIP) ? "IPv6" : "IPv4")})";
+        }
+
+        internal static string DescribeRuleIpFamily(string? remoteAddresses, string? subjectKind = "Global")
+        {
+            string raw = (remoteAddresses ?? string.Empty).Trim();
+            if (raw.Length == 0 || raw == "*" || string.Equals(raw, "any", StringComparison.OrdinalIgnoreCase) || string.Equals(raw, "Anywhere", StringComparison.OrdinalIgnoreCase))
+                return "IPv4+IPv6";
+
+            bool hasV4 = false, hasV6 = false;
+            bool isGlobal = string.Equals(subjectKind, "Global", StringComparison.OrdinalIgnoreCase);
+            foreach (string part in raw.Split(new[] { ',' }, StringSplitOptions.RemoveEmptyEntries))
+            {
+                string t = part.Trim();
+                if (t.Length == 0) continue;
+                if (t == "*" || string.Equals(t, "any", StringComparison.OrdinalIgnoreCase) || string.Equals(t, "Anywhere", StringComparison.OrdinalIgnoreCase))
+                    return "IPv4+IPv6";
+                if (string.Equals(t, "LocalSubnet", StringComparison.OrdinalIgnoreCase) || string.Equals(t, "LAN", StringComparison.OrdinalIgnoreCase))
+                {
+                    hasV4 = true;
+                    if (!isGlobal) hasV6 = true;
+                    continue;
+                }
+                string clean = t.Trim('[', ']');
+                int slash = clean.IndexOf('/');
+                if (slash > 0) clean = clean.Substring(0, slash);
+                int pct = clean.IndexOf('%');
+                if (pct > 0) clean = clean.Substring(0, pct);
+                if (IPAddress.TryParse(clean, out var ip))
+                {
+                    if (ip.AddressFamily == AddressFamily.InterNetworkV6) hasV6 = true;
+                    else if (ip.AddressFamily == AddressFamily.InterNetwork) hasV4 = true;
+                }
+            }
+            if (hasV4 && hasV6) return "IPv4+IPv6";
+            if (hasV4) return "IPv4";
+            if (hasV6) return "IPv6";
+            return "IPv4+IPv6";
+        }
+
         internal static string FormatByteCount(long bytes)
         {
             if (bytes <= 0) return "0 B";
@@ -205,6 +268,17 @@ namespace LinuxFWController
 
         [DllImport("shell32.dll")]
         private static extern int SHQueryUserNotificationState(out int pquns);
+
+        [DllImport("user32.dll", CharSet = CharSet.Unicode)]
+        private static extern IntPtr SendMessage(IntPtr hWnd, int msg, IntPtr wParam, string lParam);
+
+        internal static void SetPlaceholder(TextBox tb, string placeholder)
+        {
+            if (tb == null) return;
+            void Apply() { try { if (tb.IsHandleCreated && !tb.IsDisposed) SendMessage(tb.Handle, 0x1501, (IntPtr)1, placeholder); } catch { } }
+            if (tb.IsHandleCreated) Apply();
+            else tb.HandleCreated += (_, _) => Apply();
+        }
 
         internal static bool IsUserInFullscreenOrBusy()
         {
@@ -254,8 +328,8 @@ namespace LinuxFWController
             }
             private static int CompareNum(string a, string b)
             {
-                long.TryParse(a.Trim(), NumberStyles.Any, CultureInfo.InvariantCulture, out long va);
-                long.TryParse(b.Trim(), NumberStyles.Any, CultureInfo.InvariantCulture, out long vb);
+                double.TryParse(a.Trim().TrimEnd('%'), NumberStyles.Float, CultureInfo.InvariantCulture, out double va);
+                double.TryParse(b.Trim().TrimEnd('%'), NumberStyles.Float, CultureInfo.InvariantCulture, out double vb);
                 return va.CompareTo(vb);
             }
             private static int CompareBytes(string a, string b)

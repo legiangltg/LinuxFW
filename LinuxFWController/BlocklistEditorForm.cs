@@ -63,6 +63,7 @@ namespace LinuxFWController
             this.StartPosition = FormStartPosition.CenterParent;
             this.ClientSize = new Size(910, 620);
             this.MinimumSize = new Size(780, 500);
+            this.KeyPreview = true;
 
             chkEnableBlocklists = new CheckBox
             {
@@ -103,6 +104,7 @@ namespace LinuxFWController
 
             tpDom.Controls.Add(new Label { Text = Utils.T("Add domain:", "Thêm miền:"), Location = new Point(10, 41), AutoSize = true });
             txtAddDomain = new TextBox { Location = new Point(92, 38), Size = new Size(246, 23) };
+            Utils.SetPlaceholder(txtAddDomain, Utils.T("e.g. ads.example.com", "vd: ads.example.com"));
             txtAddDomain.KeyDown += (_, e) =>
             {
                 if (e.KeyCode == Keys.Enter) { e.Handled = true; e.SuppressKeyPress = true; AddDomainFromInput(); }
@@ -112,6 +114,7 @@ namespace LinuxFWController
 
             tpDom.Controls.Add(new Label { Text = Utils.T("Search:", "Tìm:"), Location = new Point(458, 41), AutoSize = true });
             txtSearch = new TextBox { Location = new Point(504, 38), Size = new Size(166, 23), Anchor = AnchorStyles.Top | AnchorStyles.Left | AnchorStyles.Right };
+            Utils.SetPlaceholder(txtSearch, Utils.T("Find domain... (Ctrl+F / F3)", "Tìm tên miền... (Ctrl+F / F3)"));
             txtSearch.KeyDown += (_, e) =>
             {
                 if (e.KeyCode == Keys.Enter || e.KeyCode == Keys.F3) { e.Handled = true; e.SuppressKeyPress = true; FindNextInHosts(); }
@@ -177,15 +180,20 @@ namespace LinuxFWController
             {
                 Text = Utils.T("Blocked Ports (comma-separated ports or ranges, e.g. 23,135,445,6000-6100):", "Cổng chặn tùy chỉnh (cổng hoặc dải cổng cách bằng dấu phẩy, vd: 23,135,445,6000-6100):"),
                 Location = new Point(12, 42),
-                AutoSize = true
+                Size = new Size(852, 18),
+                Anchor = AnchorStyles.Top | AnchorStyles.Left | AnchorStyles.Right,
+                AutoEllipsis = true
             });
             txtPorts = new TextBox { Location = new Point(12, 62), Size = new Size(852, 23), Anchor = AnchorStyles.Top | AnchorStyles.Left | AnchorStyles.Right };
+            Utils.SetPlaceholder(txtPorts, "23,135,445,6000-6100");
 
             tpIpPort.Controls.Add(new Label
             {
                 Text = Utils.T("Blocked IPs / CIDRs (In & Out, one per line or comma-separated, e.g. 203.0.113.5 or 198.51.100.0/24):", "IP / Dải CIDR chặn tùy chỉnh (In & Out, mỗi dòng một mục hoặc cách bằng dấu phẩy):"),
-                Location = new Point(12, 98),
-                AutoSize = true
+                Location = new Point(12, 96),
+                Size = new Size(714, 18),
+                Anchor = AnchorStyles.Top | AnchorStyles.Left | AnchorStyles.Right,
+                AutoEllipsis = true
             });
             btnImportFileIps = new Button { Text = Utils.T("Import IP File...", "Nhập tệp IP..."), Location = new Point(734, 92), Size = new Size(130, 24), Anchor = AnchorStyles.Top | AnchorStyles.Right };
             btnImportFileIps.Click += (_, _) => ImportIpsFromFile();
@@ -257,6 +265,10 @@ namespace LinuxFWController
             this.CancelButton = btnClose;
 
             Controls.AddRange(new Control[] { chkEnableBlocklists, lblStatus, tabs, btnReload, btnSave, btnClose });
+            this.KeyDown += (_, e) =>
+            {
+                if (e.Control && e.KeyCode == Keys.F) { e.Handled = true; tabs.SelectedIndex = 0; txtSearch.Focus(); txtSearch.SelectAll(); }
+            };
             Utils.ApplyTheme(this, cfg, listSubs);
             _ = LoadDataAsync();
         }
@@ -600,11 +612,15 @@ namespace LinuxFWController
             btnSubUpdateNow.Enabled = false;
             Cursor old = Cursor;
             Cursor = Cursors.WaitCursor;
-            int doms = 0, ips = 0, errs = 0;
+            string prevStatus = lblStatus.Text;
+            int doms = 0, ips = 0, idx = 0;
+            var failures = new List<string>();
             try
             {
                 foreach (var s in enabled)
                 {
+                    idx++;
+                    lblStatus.Text = Utils.T($"Downloading ({idx}/{enabled.Count}): {s.Name}...", $"Đang tải ({idx}/{enabled.Count}): {s.Name}...");
                     try
                     {
                         string dl = await BlocklistSyncHelper.DownloadTextAsync(s.Url);
@@ -624,14 +640,17 @@ namespace LinuxFWController
                             ips += c;
                         }
                     }
-                    catch { errs++; }
+                    catch (Exception ex) { failures.Add($"- {s.Name}: {ex.Message}"); }
                 }
                 if (doms > 0) chkEnableHosts.Checked = true;
                 if (doms > 0 || ips > 0) chkEnableBlocklists.Checked = true;
                 RefreshSubscriptionsList();
-                MessageBox.Show(this, Utils.T($"Synced: +{doms:N0} domains, +{ips:N0} IPs/CIDRs, {errs} error(s).\nClick 'Save & Apply' to push to Linux.", $"Đã tải xong: +{doms:N0} tên miền, +{ips:N0} IP/CIDR, {errs} lỗi.\nBấm 'Lưu & Áp dụng' để đẩy lên Linux."), "LinuxFW Controller", MessageBoxButtons.OK, MessageBoxIcon.Information);
+                string summary = Utils.T($"Synced: +{doms:N0} domains, +{ips:N0} IPs/CIDRs, {failures.Count} error(s).\nClick 'Save & Apply' to push to Linux.", $"Đã tải xong: +{doms:N0} tên miền, +{ips:N0} IP/CIDR, {failures.Count} lỗi.\nBấm 'Lưu & Áp dụng' để đẩy lên Linux.");
+                if (failures.Count > 0)
+                    summary += "\n\n" + string.Join("\n", failures);
+                MessageBox.Show(this, summary, "LinuxFW Controller", MessageBoxButtons.OK, failures.Count > 0 ? MessageBoxIcon.Warning : MessageBoxIcon.Information);
             }
-            finally { if (!IsDisposed) { Cursor = old; btnSubUpdateNow.Enabled = chkEnableBlocklists.Checked; } }
+            finally { if (!IsDisposed) { Cursor = old; lblStatus.Text = prevStatus; btnSubUpdateNow.Enabled = chkEnableBlocklists.Checked; } }
         }
 
         private async Task SaveAndApplyAsync()
@@ -678,10 +697,11 @@ namespace LinuxFWController
                 string remoteEtc = await Ssh.ReadRemoteFileAsync("/etc/hosts");
                 await Ssh.WriteRemoteFileAsync("/etc/hosts", BlocklistSyncHelper.SpliceIntoRemoteEtcHosts(remoteEtc, hostsLf, hostsActive));
 
+                if (IsDisposed || Disposing) return;
                 lblStatus.Text = Utils.T("Blocklists saved & applied to Linux!", "Đã lưu và áp dụng Blocklists lên Linux!");
                 MessageBox.Show(this, Utils.T("Blocklists saved and applied to Linux (/etc/hosts + nftables).", "Đã lưu và áp dụng Blocklists lên máy chủ Linux (/etc/hosts + nftables)."), "LinuxFW Controller", MessageBoxButtons.OK, MessageBoxIcon.Information);
             }
-            catch (Exception ex) { MessageBox.Show(this, ex.Message, "LinuxFW Controller", MessageBoxButtons.OK, MessageBoxIcon.Error); }
+            catch (Exception ex) { if (!IsDisposed && !Disposing) MessageBox.Show(this, ex.Message, "LinuxFW Controller", MessageBoxButtons.OK, MessageBoxIcon.Error); }
             finally { if (!IsDisposed) btnSave.Enabled = true; }
         }
 

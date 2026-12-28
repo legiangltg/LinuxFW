@@ -85,13 +85,40 @@ namespace LinuxFWController
             var btnOk = new Button { Text = Utils.T("Save", "Lưu"), Location = new Point(316, y), Size = new Size(90, 30) };
             btnOk.Click += (_, _) => Save();
             var btnCancel = new Button { Text = Utils.T("Cancel", "Hủy"), DialogResult = DialogResult.Cancel, Location = new Point(414, y), Size = new Size(90, 30) };
+            this.AcceptButton = btnOk;
             this.CancelButton = btnCancel;
             Controls.AddRange(new Control[] { chkEnabled, cmbAction, cmbSubjectKind, cmbDir, txtTarget, txtIp, txtPort, cmbProto, rbOnce, rbRec, dtpOnceS, dtpOnceE, dtpRecS, dtpRecE, cmbOutside, btnOk, btnCancel });
+            Utils.SetPlaceholder(txtTarget, "/usr/bin/curl, ssh, *");
+            Utils.SetPlaceholder(txtIp, "1.1.1.1, 10.0.0.0/8");
+            Utils.SetPlaceholder(txtPort, "80,443");
+            rbOnce.CheckedChanged += (_, _) => ToggleScheduleKind();
+            rbRec.CheckedChanged += (_, _) => ToggleScheduleKind();
+            ToggleScheduleKind();
             Utils.ApplyTheme(this, cfg);
+        }
+
+        private void ToggleScheduleKind()
+        {
+            bool once = rbOnce.Checked;
+            dtpOnceS.Enabled = once;
+            dtpOnceE.Enabled = once;
+            dtpRecS.Enabled = !once;
+            dtpRecE.Enabled = !once;
+            foreach (var c in chkDays) c.Enabled = !once;
         }
 
         private void Save()
         {
+            if (rbOnce.Checked && dtpOnceE.Value <= dtpOnceS.Value)
+            {
+                MessageBox.Show(this, Utils.T("End time must be after start time.", "Thời gian kết thúc phải sau thời gian bắt đầu."), "LinuxFW Controller", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+                return;
+            }
+            if (rbRec.Checked && Array.TrueForAll(chkDays, c => !c.Checked))
+            {
+                MessageBox.Show(this, Utils.T("Select at least one day of the week.", "Vui lòng chọn ít nhất một ngày trong tuần."), "LinuxFW Controller", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+                return;
+            }
             Result.Enabled = chkEnabled.Checked;
             Result.Action = cmbAction.SelectedItem?.ToString() ?? "Block";
             Result.SubjectKind = cmbSubjectKind.SelectedItem?.ToString() ?? "Executable";
@@ -117,6 +144,8 @@ namespace LinuxFWController
         private readonly AppConfig Config;
         private readonly SshLinuxFwClient Ssh;
         private readonly ListView list;
+        private readonly Label lblStatus;
+        private readonly Button btnAdd, btnEdit, btnToggle, btnDel, btnRef;
         private List<ScheduleRule> CurrentSchedules = new();
 
         public RemoteSchedulesForm(AppConfig cfg, SshLinuxFwClient ssh)
@@ -126,6 +155,8 @@ namespace LinuxFWController
             this.Icon = AppIcons.ShieldBlue;
             this.StartPosition = FormStartPosition.CenterParent;
             this.ClientSize = new Size(900, 448);
+            this.MinimumSize = new Size(760, 360);
+            this.KeyPreview = true;
 
             list = new ListView { Location = new Point(12, 12), Size = new Size(876, 355), Anchor = AnchorStyles.Top | AnchorStyles.Bottom | AnchorStyles.Left | AnchorStyles.Right, View = View.Details, FullRowSelect = true, GridLines = true, HideSelection = false, MultiSelect = true };
             list.Columns.Add(Utils.T("Target (App / Service)", "Đối tượng"), 240);
@@ -138,33 +169,61 @@ namespace LinuxFWController
             bool dark = Utils.IsDarkModeActive(cfg);
             var leg = Utils.CreateLegendStrip(dark, (Utils.GetBlockedRowBackColor(dark), "Red: Block"), (dark ? Color.FromArgb(30, 30, 30) : SystemColors.Window, "No color: Allow"), (Utils.GetDisabledRowBackColor(dark), "Gray: Disabled"));
             leg.Location = new Point(12, 376); leg.Anchor = AnchorStyles.Bottom | AnchorStyles.Left;
+            lblStatus = new Label { Location = new Point(360, 376), Size = new Size(528, 20), Anchor = AnchorStyles.Bottom | AnchorStyles.Left | AnchorStyles.Right, TextAlign = ContentAlignment.MiddleRight, AutoEllipsis = true };
 
             int by = 406;
-            var btnAdd = new Button { Text = Utils.T("Add...", "Thêm..."), Location = new Point(12, by), Size = new Size(92, 30), Anchor = AnchorStyles.Bottom | AnchorStyles.Left, Image = AppIcons.AddBitmap, TextImageRelation = TextImageRelation.ImageBeforeText };
+            btnAdd = new Button { Text = Utils.T("Add...", "Thêm..."), Location = new Point(12, by), Size = new Size(92, 30), Anchor = AnchorStyles.Bottom | AnchorStyles.Left, Image = AppIcons.AddBitmap, TextImageRelation = TextImageRelation.ImageBeforeText };
             btnAdd.Click += async (_, _) => await AddAsync();
-            var btnEdit = new Button { Text = Utils.T("Edit...", "Sửa..."), Location = new Point(110, by), Size = new Size(88, 30), Anchor = AnchorStyles.Bottom | AnchorStyles.Left, Image = AppIcons.EditBitmap, TextImageRelation = TextImageRelation.ImageBeforeText };
+            btnEdit = new Button { Text = Utils.T("Edit...", "Sửa..."), Location = new Point(110, by), Size = new Size(88, 30), Anchor = AnchorStyles.Bottom | AnchorStyles.Left, Image = AppIcons.EditBitmap, TextImageRelation = TextImageRelation.ImageBeforeText };
             btnEdit.Click += async (_, _) => await EditSelectedAsync();
-            var btnToggle = new Button { Text = Utils.T("On / Off", "Bật / Tắt"), Location = new Point(204, by), Size = new Size(88, 30), Anchor = AnchorStyles.Bottom | AnchorStyles.Left };
+            btnToggle = new Button { Text = Utils.T("On / Off", "Bật / Tắt"), Location = new Point(204, by), Size = new Size(88, 30), Anchor = AnchorStyles.Bottom | AnchorStyles.Left };
             btnToggle.Click += async (_, _) => await ToggleSelectedAsync();
-            var btnDel = new Button { Text = Utils.T("Delete", "Xóa"), Location = new Point(298, by), Size = new Size(92, 30), Anchor = AnchorStyles.Bottom | AnchorStyles.Left, Image = AppIcons.RemoveBitmap, TextImageRelation = TextImageRelation.ImageBeforeText };
+            btnDel = new Button { Text = Utils.T("Delete", "Xóa"), Location = new Point(298, by), Size = new Size(92, 30), Anchor = AnchorStyles.Bottom | AnchorStyles.Left, Image = AppIcons.RemoveBitmap, TextImageRelation = TextImageRelation.ImageBeforeText };
             btnDel.Click += async (_, _) => await DeleteAsync();
-            var btnRef = new Button { Text = Utils.T("Refresh", "Làm mới"), Location = new Point(688, by), Size = new Size(94, 30), Anchor = AnchorStyles.Bottom | AnchorStyles.Right };
+            btnRef = new Button { Text = Utils.T("Refresh", "Làm mới"), Location = new Point(688, by), Size = new Size(94, 30), Anchor = AnchorStyles.Bottom | AnchorStyles.Right };
             btnRef.Click += async (_, _) => await ReloadAsync();
             var btnClose = new Button { Text = Utils.T("Close", "Đóng"), DialogResult = DialogResult.OK, Location = new Point(790, by), Size = new Size(98, 30), Anchor = AnchorStyles.Bottom | AnchorStyles.Right };
             this.CancelButton = btnClose;
 
             list.DoubleClick += async (_, _) => await EditSelectedAsync();
-            Controls.AddRange(new Control[] { list, leg, btnAdd, btnEdit, btnToggle, btnDel, btnRef, btnClose });
+            Controls.AddRange(new Control[] { list, leg, lblStatus, btnAdd, btnEdit, btnToggle, btnDel, btnRef, btnClose });
+            this.KeyDown += async (_, e) =>
+            {
+                if (e.KeyCode == Keys.F5) { e.Handled = true; await ReloadAsync(); }
+                else if (e.KeyCode == Keys.Delete && list.Focused && list.SelectedItems.Count > 0) { e.Handled = true; await DeleteAsync(); }
+            };
             Utils.ApplyTheme(this, cfg, list);
             _ = ReloadAsync();
         }
 
+        private void SetBusy(bool busy)
+        {
+            if (IsDisposed) return;
+            UseWaitCursor = busy;
+            btnAdd.Enabled = btnEdit.Enabled = btnToggle.Enabled = btnDel.Enabled = btnRef.Enabled = !busy;
+        }
+
         private async Task ReloadAsync()
         {
-            if (!Ssh.IsConnected) return;
-            var st = await Ssh.GetStatusAsync();
-            CurrentSchedules = st.Config.Schedules;
-            Render();
+            if (!Ssh.IsConnected)
+            {
+                lblStatus.Text = Utils.T("Disconnected — connect SSH first.", "Chưa kết nối SSH.");
+                return;
+            }
+            SetBusy(true);
+            lblStatus.Text = Utils.T("Loading schedules...", "Đang tải lịch trình...");
+            try
+            {
+                var st = await Ssh.GetStatusAsync();
+                if (IsDisposed) return;
+                CurrentSchedules = st.Config.Schedules;
+                Render();
+                lblStatus.Text = CurrentSchedules.Count == 0
+                    ? Utils.T("No scheduled rules — click 'Add...' to create one.", "Chưa có lịch trình nào — bấm 'Thêm...' để tạo mới.")
+                    : Utils.T($"{CurrentSchedules.Count} schedule(s)", $"{CurrentSchedules.Count} lịch trình");
+            }
+            catch (Exception ex) { if (!IsDisposed) MessageBox.Show(this, ex.Message, "LinuxFW Controller", MessageBoxButtons.OK, MessageBoxIcon.Error); }
+            finally { SetBusy(false); }
         }
 
         private void Render()
@@ -188,10 +247,16 @@ namespace LinuxFWController
             if (!Ssh.IsConnected) return;
             using var dlg = new ScheduleEditorDialog(null, Config);
             if (dlg.ShowDialog(this) != DialogResult.OK) return;
-            var st = await Ssh.GetStatusAsync();
-            st.Config.Schedules.Add(dlg.Result);
-            await Ssh.PushServerConfigAsync(st.Config);
-            await ReloadAsync();
+            SetBusy(true);
+            try
+            {
+                var st = await Ssh.GetStatusAsync();
+                st.Config.Schedules.Add(dlg.Result);
+                await Ssh.PushServerConfigAsync(st.Config);
+                await ReloadAsync();
+            }
+            catch (Exception ex) { if (!IsDisposed) MessageBox.Show(this, ex.Message, "LinuxFW Controller", MessageBoxButtons.OK, MessageBoxIcon.Error); }
+            finally { SetBusy(false); }
         }
 
         private async Task EditSelectedAsync()
@@ -199,11 +264,17 @@ namespace LinuxFWController
             if (!Ssh.IsConnected || list.SelectedItems.Count != 1 || list.SelectedItems[0].Tag is not ScheduleRule sr) return;
             using var dlg = new ScheduleEditorDialog(sr, Config);
             if (dlg.ShowDialog(this) != DialogResult.OK) return;
-            var st = await Ssh.GetStatusAsync();
-            int idx = st.Config.Schedules.FindIndex(x => x.Id == sr.Id);
-            if (idx >= 0) st.Config.Schedules[idx] = dlg.Result;
-            await Ssh.PushServerConfigAsync(st.Config);
-            await ReloadAsync();
+            SetBusy(true);
+            try
+            {
+                var st = await Ssh.GetStatusAsync();
+                int idx = st.Config.Schedules.FindIndex(x => x.Id == sr.Id);
+                if (idx >= 0) st.Config.Schedules[idx] = dlg.Result;
+                await Ssh.PushServerConfigAsync(st.Config);
+                await ReloadAsync();
+            }
+            catch (Exception ex) { if (!IsDisposed) MessageBox.Show(this, ex.Message, "LinuxFW Controller", MessageBoxButtons.OK, MessageBoxIcon.Error); }
+            finally { SetBusy(false); }
         }
 
         private async Task ToggleSelectedAsync()
@@ -211,21 +282,34 @@ namespace LinuxFWController
             if (!Ssh.IsConnected || list.SelectedItems.Count == 0) return;
             var ids = new HashSet<string>();
             foreach (ListViewItem li in list.SelectedItems) if (li.Tag is ScheduleRule sr) ids.Add(sr.Id);
-            var st = await Ssh.GetStatusAsync();
-            foreach (var s in st.Config.Schedules) if (ids.Contains(s.Id)) s.Enabled = !s.Enabled;
-            await Ssh.PushServerConfigAsync(st.Config);
-            await ReloadAsync();
+            SetBusy(true);
+            try
+            {
+                var st = await Ssh.GetStatusAsync();
+                foreach (var s in st.Config.Schedules) if (ids.Contains(s.Id)) s.Enabled = !s.Enabled;
+                await Ssh.PushServerConfigAsync(st.Config);
+                await ReloadAsync();
+            }
+            catch (Exception ex) { if (!IsDisposed) MessageBox.Show(this, ex.Message, "LinuxFW Controller", MessageBoxButtons.OK, MessageBoxIcon.Error); }
+            finally { SetBusy(false); }
         }
 
         private async Task DeleteAsync()
         {
             if (!Ssh.IsConnected || list.SelectedItems.Count == 0) return;
+            if (MessageBox.Show(this, Utils.T($"Delete {list.SelectedItems.Count} selected schedule rule(s)?", $"Xóa {list.SelectedItems.Count} lịch trình đã chọn?"), "LinuxFW Controller", MessageBoxButtons.YesNo, MessageBoxIcon.Warning) != DialogResult.Yes) return;
             var ids = new HashSet<string>();
             foreach (ListViewItem li in list.SelectedItems) if (li.Tag is ScheduleRule sr) ids.Add(sr.Id);
-            var st = await Ssh.GetStatusAsync();
-            st.Config.Schedules.RemoveAll(x => ids.Contains(x.Id));
-            await Ssh.PushServerConfigAsync(st.Config);
-            await ReloadAsync();
+            SetBusy(true);
+            try
+            {
+                var st = await Ssh.GetStatusAsync();
+                st.Config.Schedules.RemoveAll(x => ids.Contains(x.Id));
+                await Ssh.PushServerConfigAsync(st.Config);
+                await ReloadAsync();
+            }
+            catch (Exception ex) { if (!IsDisposed) MessageBox.Show(this, ex.Message, "LinuxFW Controller", MessageBoxButtons.OK, MessageBoxIcon.Error); }
+            finally { SetBusy(false); }
         }
     }
 }

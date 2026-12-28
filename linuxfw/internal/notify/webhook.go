@@ -2,14 +2,17 @@ package notify
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"net/url"
 	"os"
 	"strings"
 	"sync"
+	"syscall"
 	"time"
 
 	"linuxfw/internal/model"
@@ -24,8 +27,77 @@ type Notifier struct {
 func NewNotifier() *Notifier {
 	return &Notifier{
 		lastSent: make(map[string]time.Time),
-		client:   &http.Client{Timeout: 6 * time.Second},
+		client:   newSafeHttpClient(6 * time.Second),
 	}
+}
+
+func newSafeHttpClient(timeout time.Duration) *http.Client {
+	dialer := &net.Dialer{
+		Timeout:   timeout,
+		KeepAlive: 15 * time.Second,
+		Control: func(network, address string, c syscall.RawConn) error {
+			host, _, err := net.SplitHostPort(address)
+			if err != nil {
+				return err
+			}
+			ip := net.ParseIP(host)
+			if ip == nil {
+				return fmt.Errorf("invalid resolved webhook IP")
+			}
+			return ValidateWebhookIP(ip)
+		},
+	}
+	return &http.Client{
+		Timeout: timeout,
+		Transport: &http.Transport{
+			DialContext: func(ctx context.Context, network, addr string) (net.Conn, error) {
+				return dialer.DialContext(ctx, network, addr)
+			},
+			ForceAttemptHTTP2: true,
+		},
+		CheckRedirect: func(req *http.Request, via []*http.Request) error {
+			if len(via) >= 3 {
+				return fmt.Errorf("too many webhook redirects")
+			}
+			_, err := ValidateWebhookURL(req.URL.String())
+			return err
+		},
+	}
+}
+
+func ValidateWebhookIP(ip net.IP) error {
+	if ip == nil {
+		return fmt.Errorf("empty IP")
+	}
+	if ip.IsLoopback() || ip.IsLinkLocalUnicast() || ip.IsLinkLocalMulticast() || ip.IsMulticast() || ip.IsUnspecified() {
+		return fmt.Errorf("webhook target IP %s is blocked (loopback/link-local/metadata)", ip.String())
+	}
+	return nil
+}
+
+func ValidateWebhookURL(rawUrl string) (*url.URL, error) {
+	u := strings.TrimSpace(rawUrl)
+	if u == "" {
+		return nil, fmt.Errorf("empty webhook URL")
+	}
+	parsed, err := url.Parse(u)
+	if err != nil || parsed.Host == "" {
+		return nil, fmt.Errorf("invalid webhook URL")
+	}
+	scheme := strings.ToLower(parsed.Scheme)
+	if scheme != "http" && scheme != "https" {
+		return nil, fmt.Errorf("unsupported webhook URL scheme %q (only http/https allowed)", parsed.Scheme)
+	}
+	hostName := parsed.Hostname()
+	if strings.EqualFold(hostName, "localhost") || strings.HasSuffix(strings.ToLower(hostName), ".localhost") {
+		return nil, fmt.Errorf("webhook host %q is blocked", hostName)
+	}
+	if ip := net.ParseIP(hostName); ip != nil {
+		if err := ValidateWebhookIP(ip); err != nil {
+			return nil, err
+		}
+	}
+	return parsed, nil
 }
 
 func (n *Notifier) SendAsync(cfg model.WebhookConfig, eventKey, title, detail string) {
@@ -50,14 +122,15 @@ func (n *Notifier) SendAsync(cfg model.WebhookConfig, eventKey, title, detail st
 }
 
 func SendTest(webhookUrl string) error {
-	return PostWebhook(&http.Client{Timeout: 8 * time.Second}, webhookUrl, "TEST", "LinuxFW Security Alert Test", "Webhook connectivity verified from Linux host.")
+	return PostWebhook(newSafeHttpClient(8*time.Second), webhookUrl, "TEST", "LinuxFW Security Alert Test", "Webhook connectivity verified from Linux host.")
 }
 
 func PostWebhook(client *http.Client, rawUrl, eventKey, title, detail string) error {
-	u := strings.TrimSpace(rawUrl)
-	if u == "" {
-		return fmt.Errorf("empty webhook URL")
+	parsed, err := ValidateWebhookURL(rawUrl)
+	if err != nil {
+		return err
 	}
+	u := parsed.String()
 	host, _ := os.Hostname()
 	if host == "" {
 		host = "linux-server"

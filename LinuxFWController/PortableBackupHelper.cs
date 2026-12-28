@@ -1,4 +1,4 @@
-﻿using System;
+using System;
 using System.IO;
 using System.IO.Compression;
 using System.Linq;
@@ -49,13 +49,37 @@ namespace LinuxFWController
             catch { }
         }
 
+        internal static void SafeExtractZipToDirectory(string zipPath, string destinationDir)
+        {
+            string fullDestRoot = Path.GetFullPath(destinationDir);
+            if (!fullDestRoot.EndsWith(Path.DirectorySeparatorChar.ToString(), StringComparison.Ordinal))
+                fullDestRoot += Path.DirectorySeparatorChar;
+
+            using var archive = ZipFile.OpenRead(zipPath);
+            foreach (var entry in archive.Entries)
+            {
+                string destPath = Path.GetFullPath(Path.Combine(fullDestRoot, entry.FullName));
+                if (!destPath.StartsWith(fullDestRoot, StringComparison.OrdinalIgnoreCase))
+                    throw new InvalidDataException($"Blocked unsafe zip entry path: {entry.FullName}");
+
+                if (string.IsNullOrEmpty(entry.Name))
+                {
+                    Directory.CreateDirectory(destPath);
+                    continue;
+                }
+                string? parent = Path.GetDirectoryName(destPath);
+                if (!string.IsNullOrEmpty(parent)) Directory.CreateDirectory(parent);
+                entry.ExtractToFile(destPath, overwrite: true);
+            }
+        }
+
         internal static AppConfig RestoreBackupZip(string zipPath)
         {
             string tempDir = Path.Combine(Path.GetTempPath(), "UfwCtlRestore_" + Guid.NewGuid().ToString("N"));
             Directory.CreateDirectory(tempDir);
             try
             {
-                ZipFile.ExtractToDirectory(zipPath, tempDir);
+                SafeExtractZipToDirectory(zipPath, tempDir);
                 string cfgSrc = Path.Combine(tempDir, Path.GetFileName(AppPaths.ConfigFilePath));
                 if (File.Exists(cfgSrc))
                     File.Copy(cfgSrc, AppPaths.ConfigFilePath, true);

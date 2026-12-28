@@ -271,6 +271,36 @@ func runDaemon(cfgPath, logPath, sockPath string) error {
 
 	resolver := proc.NewResolver()
 	stopCh := make(chan struct{})
+	var applyMu sync.Mutex
+	learnSaveCh := make(chan struct{}, 1)
+
+	applyLatestConfig := func() error {
+		applyMu.Lock()
+		defer applyMu.Unlock()
+		cfgMu.RLock()
+		snap := cfg
+		cfgMu.RUnlock()
+		if err := rules.SaveConfigAtomic(cfgPath, snap); err != nil {
+			return err
+		}
+		return nft.Apply(snap, QueueNum)
+	}
+
+	go func() {
+		for {
+			select {
+			case <-stopCh:
+				return
+			case <-learnSaveCh:
+				applyMu.Lock()
+				cfgMu.RLock()
+				snap := cfg
+				cfgMu.RUnlock()
+				_ = rules.SaveConfigAtomic(cfgPath, snap)
+				applyMu.Unlock()
+			}
+		}
+	}()
 
 	// IPC listener over Unix domain socket
 	_ = os.Remove(sockPath)
@@ -288,17 +318,23 @@ func runDaemon(cfgPath, logPath, sockPath string) error {
 						defer c.Close()
 						sc := bufio.NewScanner(c)
 						if sc.Scan() && strings.TrimSpace(sc.Text()) == "RELOAD" {
-							if fresh, err := rules.LoadConfig(cfgPath, cfg.ProtectedSshPort); err == nil {
+							applyMu.Lock()
+							cfgMu.RLock()
+							sshPort := cfg.ProtectedSshPort
+							cfgMu.RUnlock()
+							if fresh, err := rules.LoadConfig(cfgPath, sshPort); err == nil {
 								syncErr := syncModeHandover(cfgPath, &fresh)
 								cfgMu.Lock()
 								cfg = fresh
 								cfgMu.Unlock()
+								applyMu.Unlock()
 								if syncErr != nil {
 									_, _ = c.Write([]byte("ERR: " + syncErr.Error() + "\n"))
 								} else {
 									_, _ = c.Write([]byte("OK\n"))
 								}
 							} else {
+								applyMu.Unlock()
 								_, _ = c.Write([]byte("ERR: " + err.Error() + "\n"))
 							}
 						}
@@ -363,10 +399,8 @@ func runDaemon(cfgPath, logPath, sockPath string) error {
 				if removed {
 					cfg.LanRules = keptLan
 					cfg.AppExceptions = keptApps
-					snapCfg := cfg
 					cfgMu.Unlock()
-					_ = rules.SaveConfigAtomic(cfgPath, snapCfg)
-					_ = nft.Apply(snapCfg, QueueNum)
+					_ = applyLatestConfig()
 				} else {
 					cfgMu.Unlock()
 				}
@@ -379,12 +413,17 @@ func runDaemon(cfgPath, logPath, sockPath string) error {
 	go func() {
 		for s := range sigCh {
 			if s == syscall.SIGHUP {
-				if fresh, err := rules.LoadConfig(cfgPath, cfg.ProtectedSshPort); err == nil {
-					syncModeHandover(cfgPath, &fresh)
+				applyMu.Lock()
+				cfgMu.RLock()
+				sshPort := cfg.ProtectedSshPort
+				cfgMu.RUnlock()
+				if fresh, err := rules.LoadConfig(cfgPath, sshPort); err == nil {
+					_ = syncModeHandover(cfgPath, &fresh)
 					cfgMu.Lock()
 					cfg = fresh
 					cfgMu.Unlock()
 				}
+				applyMu.Unlock()
 				continue
 			}
 			close(stopCh)
@@ -454,7 +493,10 @@ func runDaemon(cfgPath, logPath, sockPath string) error {
 						PolicyKind:  model.PolicyUnrestrictedPorts,
 						Comment:     "Auto-Learned",
 					})
-					_ = rules.SaveConfigAtomic(cfgPath, cfg)
+					select {
+					case learnSaveCh <- struct{}{}:
+					default:
+					}
 				}
 			}
 			cfgMu.Unlock()
@@ -548,12 +590,10 @@ func runDaemon(cfgPath, logPath, sockPath string) error {
 								Note:           fmt.Sprintf("[Auto-Ban %dm] %d blocks in %ds", durMins, thresh, int(win.Seconds())),
 								ExpiresAtUtc:   &exp,
 							})
-							snapCfg := cfg
 							cfgMu.Unlock()
-							go func(c model.ServerConfig, ip string, d int) {
-								_ = rules.SaveConfigAtomic(cfgPath, c)
-								_ = nft.Apply(c, QueueNum)
-							}(snapCfg, rIP, durMins)
+							go func() {
+								_ = applyLatestConfig()
+							}()
 							appendLog(model.BlockLogEntry{
 								ID:           fmt.Sprintf("ban-%d", nowUtc.UnixNano()),
 								TimestampUtc: nowUtc,

@@ -31,16 +31,43 @@ namespace LinuxFWController
                 var parts = line.Split(new[] { ' ', '\t' }, StringSplitOptions.RemoveEmptyEntries);
                 if (parts.Length < 4 || !int.TryParse(parts[0], out int pid)) continue;
                 int.TryParse(parts[1], out int ppid);
-                string user = parts[2];
-                string col3 = parts[3];
-                string unit = col3.EndsWith(".service", StringComparison.OrdinalIgnoreCase) ? col3 : string.Empty;
-                int cmdIdx = (unit.Length > 0 || col3 == "-") ? 4 : 3;
+
+                double cpuPct = 0;
+                long memBytes = 0;
+                bool hasStats = false;
+                int userIdx = 2;
+                if (parts.Length >= 6
+                    && parts[2].IndexOf('.') >= 0
+                    && double.TryParse(parts[2], NumberStyles.Float, CultureInfo.InvariantCulture, out double parsedCpu)
+                    && long.TryParse(parts[3], NumberStyles.Integer, CultureInfo.InvariantCulture, out long parsedRssKb))
+                {
+                    cpuPct = Math.Max(0, parsedCpu);
+                    memBytes = Math.Max(0, parsedRssKb) * 1024L;
+                    hasStats = true;
+                    userIdx = 4;
+                }
+
+                string user = parts[userIdx];
+                string colUnit = parts.Length > userIdx + 1 ? parts[userIdx + 1] : string.Empty;
+                string unit = colUnit.EndsWith(".service", StringComparison.OrdinalIgnoreCase) ? colUnit : string.Empty;
+                int cmdIdx = (unit.Length > 0 || colUnit == "-") ? userIdx + 2 : userIdx + 1;
                 string cmd = parts.Length > cmdIdx ? string.Join(" ", parts, cmdIdx, parts.Length - cmdIdx) : string.Empty;
                 exeMap.TryGetValue(pid, out string? exePath);
                 if (string.IsNullOrEmpty(exePath) && cmd.Length > 0)
                     exePath = cmd.Split(' ')[0];
 
-                map[pid] = new RemoteProcessMeta { Pid = pid, ParentPid = ppid, User = user, UnitName = unit, ExePath = exePath ?? string.Empty, CommandLine = cmd };
+                map[pid] = new RemoteProcessMeta
+                {
+                    Pid = pid,
+                    ParentPid = ppid,
+                    User = user,
+                    UnitName = unit,
+                    ExePath = exePath ?? string.Empty,
+                    CommandLine = cmd,
+                    CpuPercent = cpuPct,
+                    MemoryBytes = memBytes,
+                    HasResourceStats = hasStats
+                };
             }
             return map;
         }
@@ -113,7 +140,10 @@ namespace LinuxFWController
                     State = state,
                     Timestamp = now,
                     UserName = pm?.User ?? string.Empty,
-                    CommandLine = pm?.CommandLine ?? string.Empty
+                    CommandLine = pm?.CommandLine ?? string.Empty,
+                    CpuPercent = pm?.CpuPercent ?? 0,
+                    MemoryBytes = pm?.MemoryBytes ?? 0,
+                    HasResourceStats = pm?.HasResourceStats ?? false
                 };
                 rows.Add(lastRow);
             }
@@ -167,6 +197,78 @@ namespace LinuxFWController
                 }
             }
             return new List<RemoteNetInterfaceInfo>(dict.Values);
+        }
+
+        internal static void ParseHostSysStat(
+            string sysStatOut,
+            ref long prevTotal,
+            ref long prevIdle,
+            out double cpuPercent,
+            out long memTotalBytes,
+            out long memUsedBytes)
+        {
+            cpuPercent = 0;
+            memTotalBytes = 0;
+            memUsedBytes = 0;
+            long memTotalKb = 0, memAvailKb = -1, memFreeKb = -1;
+
+            foreach (string raw in (sysStatOut ?? string.Empty).Replace("\r\n", "\n").Split('\n'))
+            {
+                string line = raw.Trim();
+                if (line.Length == 0) continue;
+                if (line.StartsWith("cpu ", StringComparison.Ordinal))
+                {
+                    var p = line.Split(new[] { ' ', '\t' }, StringSplitOptions.RemoveEmptyEntries);
+                    if (p.Length >= 5)
+                    {
+                        long total = 0;
+                        for (int i = 1; i < p.Length; i++)
+                        {
+                            if (long.TryParse(p[i], NumberStyles.Integer, CultureInfo.InvariantCulture, out long v))
+                                total += v;
+                        }
+                        long.TryParse(p[4], NumberStyles.Integer, CultureInfo.InvariantCulture, out long idle);
+                        long iowait = 0;
+                        if (p.Length >= 6) long.TryParse(p[5], NumberStyles.Integer, CultureInfo.InvariantCulture, out iowait);
+                        long idleAll = idle + iowait;
+
+                        if (prevTotal > 0 && total > prevTotal)
+                        {
+                            long dTotal = total - prevTotal;
+                            long dIdle = Math.Max(0, idleAll - prevIdle);
+                            cpuPercent = Math.Max(0.0, Math.Min(100.0, (1.0 - (double)dIdle / dTotal) * 100.0));
+                        }
+                        else if (total > 0)
+                        {
+                            cpuPercent = Math.Max(0.0, Math.Min(100.0, (1.0 - (double)idleAll / total) * 100.0));
+                        }
+                        prevTotal = total;
+                        prevIdle = idleAll;
+                    }
+                }
+                else if (line.StartsWith("MemTotal:", StringComparison.OrdinalIgnoreCase))
+                {
+                    var p = line.Split(new[] { ' ', '\t' }, StringSplitOptions.RemoveEmptyEntries);
+                    if (p.Length >= 2) long.TryParse(p[1], NumberStyles.Integer, CultureInfo.InvariantCulture, out memTotalKb);
+                }
+                else if (line.StartsWith("MemAvailable:", StringComparison.OrdinalIgnoreCase))
+                {
+                    var p = line.Split(new[] { ' ', '\t' }, StringSplitOptions.RemoveEmptyEntries);
+                    if (p.Length >= 2) long.TryParse(p[1], NumberStyles.Integer, CultureInfo.InvariantCulture, out memAvailKb);
+                }
+                else if (line.StartsWith("MemFree:", StringComparison.OrdinalIgnoreCase))
+                {
+                    var p = line.Split(new[] { ' ', '\t' }, StringSplitOptions.RemoveEmptyEntries);
+                    if (p.Length >= 2) long.TryParse(p[1], NumberStyles.Integer, CultureInfo.InvariantCulture, out memFreeKb);
+                }
+            }
+
+            if (memTotalKb > 0)
+            {
+                long freeKb = memAvailKb >= 0 ? memAvailKb : (memFreeKb >= 0 ? memFreeKb : memTotalKb);
+                memTotalBytes = memTotalKb * 1024L;
+                memUsedBytes = Math.Max(0L, (memTotalKb - freeKb) * 1024L);
+            }
         }
 
         internal static List<BlockLogEntry> ParseJsonLogs(string jsonLines)

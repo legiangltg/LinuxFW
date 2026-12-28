@@ -12,8 +12,10 @@ namespace LinuxFWController
         private readonly AppConfig Config;
         private readonly SshLinuxFwClient Ssh;
         private readonly ComboBox cmbRange;
+        private readonly Button btnRef;
         private readonly Label lblSummary;
         private readonly ListView lvApps, lvIps, lvPorts, lvDaily, lvIfaceBw;
+        private bool Loading;
 
         public RemoteStatisticsForm(AppConfig cfg, SshLinuxFwClient ssh)
         {
@@ -22,6 +24,9 @@ namespace LinuxFWController
             this.Icon = AppIcons.ShieldBlue;
             this.StartPosition = FormStartPosition.CenterParent;
             this.ClientSize = new Size(940, 560);
+            this.MinimumSize = new Size(760, 440);
+            this.KeyPreview = true;
+            this.KeyDown += (_, e) => { if (e.KeyCode == Keys.F5) { e.Handled = true; _ = LoadAsync(); } };
 
             Controls.Add(new Label { Text = Utils.T("Range:", "Khoảng:"), Location = new Point(12, 14), AutoSize = true });
             cmbRange = new ComboBox { Location = new Point(90, 10), Width = 150, DropDownStyle = ComboBoxStyle.DropDownList };
@@ -53,7 +58,7 @@ namespace LinuxFWController
             Add(Utils.T("Daily Activity", "Theo ngày"), lvDaily);
             Add(Utils.T("Interface Bandwidth", "Băng thông card"), lvIfaceBw);
 
-            var btnRef = new Button { Text = Utils.T("Refresh", "Làm mới"), Location = new Point(734, 518), Size = new Size(92, 30), Anchor = AnchorStyles.Bottom | AnchorStyles.Right };
+            btnRef = new Button { Text = Utils.T("Refresh", "Làm mới"), Location = new Point(734, 518), Size = new Size(92, 30), Anchor = AnchorStyles.Bottom | AnchorStyles.Right };
             btnRef.Click += (_, _) => _ = LoadAsync();
             var btnClose = new Button { Text = Utils.T("Close", "Đóng"), DialogResult = DialogResult.OK, Location = new Point(836, 518), Size = new Size(92, 30), Anchor = AnchorStyles.Bottom | AnchorStyles.Right };
             this.CancelButton = btnClose;
@@ -71,54 +76,71 @@ namespace LinuxFWController
 
         private async Task LoadAsync()
         {
-            string hostId = Config.GetActiveHost()?.Id ?? "default";
-            DateTime cutoff = cmbRange.SelectedIndex switch { 1 => DateTime.UtcNow.AddHours(-24), 2 => DateTime.UtcNow.AddDays(-7), 3 => DateTime.UtcNow.AddDays(-30), _ => DateTime.MinValue };
-            var entries = await Task.Run(() =>
+            if (Loading || IsDisposed) return;
+            Loading = true;
+            UseWaitCursor = true;
+            btnRef.Enabled = false;
+            cmbRange.Enabled = false;
+            lblSummary.Text = Utils.T("Loading statistics...", "Đang tải thống kê...");
+            try
             {
-                var all = new List<BlockLogEntry>();
-                foreach (var d in RemoteHistoryStore.GetAvailableDays(hostId, out _))
+                string hostId = Config.GetActiveHost()?.Id ?? "default";
+                DateTime cutoff = cmbRange.SelectedIndex switch { 1 => DateTime.UtcNow.AddHours(-24), 2 => DateTime.UtcNow.AddDays(-7), 3 => DateTime.UtcNow.AddDays(-30), _ => DateTime.MinValue };
+                var entries = await Task.Run(() =>
                 {
-                    int off = 0;
-                    while (true)
+                    var all = new List<BlockLogEntry>();
+                    foreach (var d in RemoteHistoryStore.GetAvailableDays(hostId, out _))
                     {
-                        var page = RemoteHistoryStore.ReadDayPage(hostId, d.Date, off, 4000, out int dt);
-                        if (page.Length == 0) break;
-                        all.AddRange(page); off += page.Length; if (off >= dt) break;
+                        int off = 0;
+                        while (true)
+                        {
+                            var page = RemoteHistoryStore.ReadDayPage(hostId, d.Date, off, 4000, out int dt);
+                            if (page.Length == 0) break;
+                            all.AddRange(page); off += page.Length; if (off >= dt) break;
+                        }
                     }
-                }
-                return cutoff == DateTime.MinValue ? all : all.Where(x => x.TimestampUtc >= cutoff).ToList();
-            });
-            if (IsDisposed) return;
+                    return cutoff == DateTime.MinValue ? all : all.Where(x => x.TimestampUtc >= cutoff).ToList();
+                });
+                if (IsDisposed) return;
 
-            var appAgg = new Dictionary<string, (int cnt, string reason)>(StringComparer.OrdinalIgnoreCase);
-            var ipAgg = new Dictionary<string, (string net, int cnt, DateTime last)>(StringComparer.OrdinalIgnoreCase);
-            var portAgg = new Dictionary<string, (int p, string proto, string dir, int cnt)>();
-            var dayAgg = new Dictionary<DateTime, (int inC, int outC)>();
+                var appAgg = new Dictionary<string, (int cnt, string reason)>(StringComparer.OrdinalIgnoreCase);
+                var ipAgg = new Dictionary<string, (string net, int cnt, DateTime last)>(StringComparer.OrdinalIgnoreCase);
+                var portAgg = new Dictionary<string, (int p, string proto, string dir, int cnt)>();
+                var dayAgg = new Dictionary<DateTime, (int inC, int outC)>();
 
-            foreach (var e in entries)
-            {
-                string app = string.IsNullOrEmpty(e.DisplayApp) ? "unknown" : e.DisplayApp;
-                appAgg.TryGetValue(app, out var a); a.cnt++; a.reason = e.Reason; appAgg[app] = a;
-                if (!string.IsNullOrEmpty(e.RemoteIP)) { ipAgg.TryGetValue(e.RemoteIP, out var i); i.cnt++; if (e.TimestampUtc > i.last) i.last = e.TimestampUtc; i.net = e.Network; ipAgg[e.RemoteIP] = i; }
-                int pt = e.TargetRulePort;
-                if (pt > 0) { string pk = $"{pt}|{e.Protocol}|{e.Direction}"; portAgg.TryGetValue(pk, out var po); po.p = pt; po.proto = e.Protocol; po.dir = e.Direction; po.cnt++; portAgg[pk] = po; }
-                var d = e.TimestampUtc.ToLocalTime().Date; dayAgg.TryGetValue(d, out var da); if (e.Direction == "In") da.inC++; else da.outC++; dayAgg[d] = da;
-            }
-
-            lvApps.BeginUpdate(); lvApps.Items.Clear(); foreach (var kv in appAgg.OrderByDescending(x => x.Value.cnt).Take(200)) lvApps.Items.Add(new ListViewItem(new[] { kv.Key, kv.Value.cnt.ToString(), kv.Value.reason })); lvApps.EndUpdate();
-            lvIps.BeginUpdate(); lvIps.Items.Clear(); foreach (var kv in ipAgg.OrderByDescending(x => x.Value.cnt).Take(200)) lvIps.Items.Add(new ListViewItem(new[] { kv.Key, kv.Value.net, kv.Value.cnt.ToString(), kv.Value.last.ToLocalTime().ToString("yyyy-MM-dd HH:mm") })); lvIps.EndUpdate();
-            lvPorts.BeginUpdate(); lvPorts.Items.Clear(); foreach (var kv in portAgg.Values.OrderByDescending(x => x.cnt).Take(200)) lvPorts.Items.Add(new ListViewItem(new[] { kv.p.ToString(), kv.cnt.ToString(), kv.proto, kv.dir })); lvPorts.EndUpdate();
-            lvDaily.BeginUpdate(); lvDaily.Items.Clear(); foreach (var kv in dayAgg.OrderByDescending(x => x.Key)) lvDaily.Items.Add(new ListViewItem(new[] { kv.Key.ToString("yyyy-MM-dd"), kv.Value.inC.ToString(), kv.Value.outC.ToString(), (kv.Value.inC + kv.Value.outC).ToString() })); lvDaily.EndUpdate();
-            lblSummary.Text = Utils.T($"Total Events: {entries.Count:N0} | Unique Apps: {appAgg.Count} | Unique IPs: {ipAgg.Count}", $"Tổng sự kiện: {entries.Count:N0} | Số App: {appAgg.Count} | Số IP: {ipAgg.Count}");
-
-            if (Ssh.IsConnected)
-            {
-                try
+                foreach (var e in entries)
                 {
-                    var snap = await Ssh.GetConnectionsAndInterfacesAsync();
-                    if (!IsDisposed) { lvIfaceBw.BeginUpdate(); lvIfaceBw.Items.Clear(); foreach (var inf in snap.Interfaces) lvIfaceBw.Items.Add(new ListViewItem(new[] { inf.Name, $"{inf.State} {inf.Addresses}", Utils.FormatByteRate(inf.TxBps), Utils.FormatByteRate(inf.RxBps), Utils.FormatByteCount(inf.TxBytes), Utils.FormatByteCount(inf.RxBytes) })); lvIfaceBw.EndUpdate(); }
+                    string app = string.IsNullOrEmpty(e.DisplayApp) ? "unknown" : e.DisplayApp;
+                    appAgg.TryGetValue(app, out var a); a.cnt++; a.reason = e.Reason; appAgg[app] = a;
+                    if (!string.IsNullOrEmpty(e.RemoteIP)) { ipAgg.TryGetValue(e.RemoteIP, out var i); i.cnt++; if (e.TimestampUtc > i.last) i.last = e.TimestampUtc; i.net = e.Network; ipAgg[e.RemoteIP] = i; }
+                    int pt = e.TargetRulePort;
+                    if (pt > 0) { string pk = $"{pt}|{e.Protocol}|{e.Direction}"; portAgg.TryGetValue(pk, out var po); po.p = pt; po.proto = e.Protocol; po.dir = e.Direction; po.cnt++; portAgg[pk] = po; }
+                    var d = e.TimestampUtc.ToLocalTime().Date; dayAgg.TryGetValue(d, out var da); if (e.Direction == "In") da.inC++; else da.outC++; dayAgg[d] = da;
                 }
-                catch { }
+
+                lvApps.BeginUpdate(); lvApps.Items.Clear(); foreach (var kv in appAgg.OrderByDescending(x => x.Value.cnt).Take(200)) lvApps.Items.Add(new ListViewItem(new[] { kv.Key, kv.Value.cnt.ToString(), kv.Value.reason })); lvApps.EndUpdate();
+                lvIps.BeginUpdate(); lvIps.Items.Clear(); foreach (var kv in ipAgg.OrderByDescending(x => x.Value.cnt).Take(200)) lvIps.Items.Add(new ListViewItem(new[] { kv.Key, kv.Value.net, kv.Value.cnt.ToString(), kv.Value.last.ToLocalTime().ToString("yyyy-MM-dd HH:mm") })); lvIps.EndUpdate();
+                lvPorts.BeginUpdate(); lvPorts.Items.Clear(); foreach (var kv in portAgg.Values.OrderByDescending(x => x.cnt).Take(200)) lvPorts.Items.Add(new ListViewItem(new[] { kv.p.ToString(), kv.cnt.ToString(), kv.proto, kv.dir })); lvPorts.EndUpdate();
+                lvDaily.BeginUpdate(); lvDaily.Items.Clear(); foreach (var kv in dayAgg.OrderByDescending(x => x.Key)) lvDaily.Items.Add(new ListViewItem(new[] { kv.Key.ToString("yyyy-MM-dd"), kv.Value.inC.ToString(), kv.Value.outC.ToString(), (kv.Value.inC + kv.Value.outC).ToString() })); lvDaily.EndUpdate();
+                lblSummary.Text = entries.Count == 0
+                    ? Utils.T("No local block logs yet — open Blocked History and click 'Pull Linux Logs'.", "Chưa có log chặn — hãy mở 'Lịch sử chặn' và bấm 'Kéo log Linux' để thu thập.")
+                    : Utils.T($"Total Events: {entries.Count:N0} | Unique Apps: {appAgg.Count} | Unique IPs: {ipAgg.Count}", $"Tổng sự kiện: {entries.Count:N0} | Số App: {appAgg.Count} | Số IP: {ipAgg.Count}");
+
+                if (Ssh.IsConnected)
+                {
+                    try
+                    {
+                        var snap = await Ssh.GetConnectionsAndInterfacesAsync();
+                        if (!IsDisposed) { lvIfaceBw.BeginUpdate(); lvIfaceBw.Items.Clear(); foreach (var inf in snap.Interfaces) lvIfaceBw.Items.Add(new ListViewItem(new[] { inf.Name, $"{inf.State} {inf.Addresses}", Utils.FormatByteRate(inf.TxBps), Utils.FormatByteRate(inf.RxBps), Utils.FormatByteCount(inf.TxBytes), Utils.FormatByteCount(inf.RxBytes) })); lvIfaceBw.EndUpdate(); }
+                    }
+                    catch { }
+                }
+            }
+            catch (Exception ex) { if (!IsDisposed) lblSummary.Text = ex.Message; }
+            finally
+            {
+                Loading = false;
+                if (!IsDisposed) { UseWaitCursor = false; btnRef.Enabled = true; cmbRange.Enabled = true; }
             }
         }
     }

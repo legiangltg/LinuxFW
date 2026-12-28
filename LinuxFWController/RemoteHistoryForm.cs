@@ -17,7 +17,7 @@ namespace LinuxFWController
         private readonly AppConfig Config;
         private readonly SshLinuxFwClient Ssh;
         private readonly ComboBox cmbDay, cmbRetention;
-        private readonly Button btnNewer, btnOlder, btnPrev, btnNext;
+        private readonly Button btnNewer, btnOlder, btnPrev, btnNext, btnPull, btnPrune, btnDel, btnClear, btnRef;
         private readonly Label lblPage, lblTotal, lblStatus;
         private readonly ListView list;
         private readonly CheckBox chkIn, chkOut, chkNet, chkLocal;
@@ -37,6 +37,8 @@ namespace LinuxFWController
             this.Icon = AppIcons.ShieldBlue;
             this.StartPosition = FormStartPosition.CenterParent;
             this.ClientSize = new Size(1120, 540);
+            this.MinimumSize = new Size(920, 440);
+            this.KeyPreview = true;
 
             Controls.Add(new Label { Text = Utils.T("Date:", "Ngày:"), Location = new Point(12, 14), AutoSize = true });
             cmbDay = new ComboBox { Location = new Point(56, 10), Width = 175, DropDownStyle = ComboBoxStyle.DropDownList };
@@ -50,7 +52,7 @@ namespace LinuxFWController
             lblPage = new Label { Location = new Point(346, 14), Size = new Size(78, 18), TextAlign = ContentAlignment.MiddleCenter };
             btnNext = new Button { Text = ">>", Location = new Point(428, 10), Size = new Size(34, 24) };
             btnNext.Click += (_, _) => { if ((PageIdx + 1) * DayPageSize < DayTotal) { PageIdx++; _ = LoadPageAsync(); } };
-            var btnPull = new Button { Text = Utils.T("Pull Linux Logs", "Kéo log Linux"), Location = new Point(476, 10), Size = new Size(125, 24) };
+            btnPull = new Button { Text = Utils.T("Pull Linux Logs", "Kéo log Linux"), Location = new Point(476, 10), Size = new Size(125, 24) };
             btnPull.Click += async (_, _) => await PullAsync();
             lblTotal = new Label { Location = new Point(612, 14), Size = new Size(495, 18), Anchor = AnchorStyles.Top | AnchorStyles.Left | AnchorStyles.Right, TextAlign = ContentAlignment.MiddleRight };
 
@@ -87,42 +89,89 @@ namespace LinuxFWController
             Controls.Add(new Label { Text = Utils.T("Search:", "Tìm:"), Location = new Point(340, 458), AutoSize = true, Anchor = AnchorStyles.Bottom | AnchorStyles.Left });
             txtSearch = new TextBox { Location = new Point(390, 454), Width = 330, Anchor = AnchorStyles.Bottom | AnchorStyles.Left | AnchorStyles.Right };
             txtSearch.TextChanged += (_, _) => ApplyFilter();
+            Utils.SetPlaceholder(txtSearch, Utils.T("Filter app, IP, port, reason... (Ctrl+F)", "Lọc App, IP, cổng, lý do... (Ctrl+F)"));
             Controls.Add(new Label { Text = Utils.T("Keep days:", "Giữ:"), Location = new Point(735, 458), AutoSize = true, Anchor = AnchorStyles.Bottom | AnchorStyles.Right });
             cmbRetention = new ComboBox { Location = new Point(795, 454), Width = 150, DropDownStyle = ComboBoxStyle.DropDownList, Anchor = AnchorStyles.Bottom | AnchorStyles.Right };
             cmbRetention.Items.AddRange(new object[] { 0, 7, 30, 90, 180, 365 }); cmbRetention.SelectedItem = cfg.HistoryRetentionDays;
             if (cmbRetention.SelectedIndex < 0) cmbRetention.SelectedIndex = 2;
             cmbRetention.SelectedIndexChanged += (_, _) => { if (cmbRetention.SelectedItem is int d) { Config.HistoryRetentionDays = d; AppConfigStore.Save(Config); } };
-            var btnPrune = new Button { Text = Utils.T("Prune now", "Dọn cũ"), Location = new Point(952, 453), Size = new Size(156, 24), Anchor = AnchorStyles.Bottom | AnchorStyles.Right };
-            btnPrune.Click += (_, _) => { if (cmbRetention.SelectedItem is int d && d > 0) { RemoteHistoryStore.PruneOlderThanDays(HostId, d); _ = LoadDaysAsync(); } };
+            btnPrune = new Button { Text = Utils.T("Prune now", "Dọn cũ"), Location = new Point(952, 453), Size = new Size(156, 24), Anchor = AnchorStyles.Bottom | AnchorStyles.Right };
+            btnPrune.Click += (_, _) =>
+            {
+                if (cmbRetention.SelectedItem is int d && d > 0)
+                {
+                    if (MessageBox.Show(this, Utils.T($"Delete history logs older than {d} days?", $"Xóa các log lịch sử cũ hơn {d} ngày?"), "LinuxFW Controller", MessageBoxButtons.YesNo, MessageBoxIcon.Warning) != DialogResult.Yes) return;
+                    RemoteHistoryStore.PruneOlderThanDays(HostId, d);
+                    _ = LoadDaysAsync();
+                }
+            };
 
-            lblStatus = new Label { Location = new Point(12, 496), Size = new Size(210, 20), Anchor = AnchorStyles.Bottom | AnchorStyles.Left };
+            lblStatus = new Label { Location = new Point(12, 496), Size = new Size(340, 20), Anchor = AnchorStyles.Bottom | AnchorStyles.Left, AutoEllipsis = true };
             var pnlLeg = Utils.CreateLegendStrip(IsDark, (Utils.GetBlockedRowBackColor(IsDark), Utils.T("Red: Blocked", "Đỏ: Bị chặn")), (IsDark ? Color.FromArgb(30, 30, 30) : SystemColors.Window, Utils.T("No color: Allowed", "Không màu: Cho phép")));
-            pnlLeg.Location = new Point(226, 496); pnlLeg.Anchor = AnchorStyles.Bottom | AnchorStyles.Left;
+            pnlLeg.Location = new Point(358, 496); pnlLeg.Anchor = AnchorStyles.Bottom | AnchorStyles.Left;
 
             var btnCsv = new Button { Text = Utils.T("Export CSV", "Xuất CSV"), Location = new Point(590, 492), Size = new Size(96, 32), Anchor = AnchorStyles.Bottom | AnchorStyles.Right };
             btnCsv.Click += (_, _) => ExportCsv();
-            var btnDel = new Button { Text = Utils.T("Delete selected", "Xóa đã chọn"), Location = new Point(694, 492), Size = new Size(122, 32), Anchor = AnchorStyles.Bottom | AnchorStyles.Right, Image = AppIcons.RemoveBitmap, TextImageRelation = TextImageRelation.ImageBeforeText };
+            btnDel = new Button { Text = Utils.T("Delete selected", "Xóa đã chọn"), Location = new Point(694, 492), Size = new Size(122, 32), Anchor = AnchorStyles.Bottom | AnchorStyles.Right, Image = AppIcons.RemoveBitmap, TextImageRelation = TextImageRelation.ImageBeforeText };
             btnDel.Click += (_, _) => DeleteSelected();
-            var btnClear = new Button { Text = Utils.T("Clear all", "Xóa hết"), Location = new Point(824, 492), Size = new Size(90, 32), Anchor = AnchorStyles.Bottom | AnchorStyles.Right };
-            btnClear.Click += (_, _) => { RemoteHistoryStore.ClearAll(HostId); _ = LoadDaysAsync(); };
-            var btnRef = new Button { Text = Utils.T("Refresh", "Làm mới"), Location = new Point(922, 492), Size = new Size(90, 32), Anchor = AnchorStyles.Bottom | AnchorStyles.Right };
+            btnClear = new Button { Text = Utils.T("Clear all", "Xóa hết"), Location = new Point(824, 492), Size = new Size(90, 32), Anchor = AnchorStyles.Bottom | AnchorStyles.Right };
+            btnClear.Click += (_, _) =>
+            {
+                if (TotalAll > 0 && MessageBox.Show(this, Utils.T("Delete ALL saved blocked history for this server?", "Xóa TOÀN BỘ lịch sử chặn đã lưu của máy chủ này?"), "LinuxFW Controller", MessageBoxButtons.YesNo, MessageBoxIcon.Warning, MessageBoxDefaultButton.Button2) != DialogResult.Yes) return;
+                RemoteHistoryStore.ClearAll(HostId);
+                _ = LoadDaysAsync();
+            };
+            btnRef = new Button { Text = Utils.T("Refresh", "Làm mới"), Location = new Point(922, 492), Size = new Size(90, 32), Anchor = AnchorStyles.Bottom | AnchorStyles.Right };
             btnRef.Click += (_, _) => _ = LoadDaysAsync();
             var btnClose = new Button { Text = Utils.T("Close", "Đóng"), DialogResult = DialogResult.OK, Location = new Point(1020, 492), Size = new Size(88, 32), Anchor = AnchorStyles.Bottom | AnchorStyles.Right };
             this.CancelButton = btnClose;
 
             Controls.AddRange(new Control[] { cmbDay, btnNewer, btnOlder, btnPrev, lblPage, btnNext, btnPull, lblTotal, list, chkIn, chkOut, chkNet, chkLocal, txtSearch, cmbRetention, btnPrune, lblStatus, pnlLeg, btnCsv, btnDel, btnClear, btnRef, btnClose });
+            this.KeyDown += async (_, e) =>
+            {
+                if (e.KeyCode == Keys.F5) { e.Handled = true; if (Ssh.IsConnected && Ssh.IsAgentInstalled) await PullAsync(); else await LoadDaysAsync(); }
+                else if (e.Control && e.KeyCode == Keys.F) { e.Handled = true; txtSearch.Focus(); txtSearch.SelectAll(); }
+                else if (e.KeyCode == Keys.Delete && list.Focused && list.SelectedIndices.Count > 0) { e.Handled = true; DeleteSelected(); }
+            };
             Utils.ApplyTheme(this, cfg, list);
             _ = LoadDaysAsync();
         }
 
         private string HostId => Config.GetActiveHost()?.Id ?? "default";
 
+        private void SetBusy(bool busy)
+        {
+            if (IsDisposed) return;
+            UseWaitCursor = busy;
+            btnPull.Enabled = !busy;
+            btnRef.Enabled = !busy;
+            btnDel.Enabled = !busy;
+            btnClear.Enabled = !busy;
+            btnPrune.Enabled = !busy;
+        }
+
         private async Task PullAsync()
         {
-            if (!Ssh.IsConnected) return;
-            var logs = await Ssh.GetBlockedLogsAsync(500);
-            RemoteHistoryStore.AppendUnique(HostId, logs);
-            await LoadDaysAsync();
+            if (!Ssh.IsConnected)
+            {
+                MessageBox.Show(this, Utils.T("Connect via SSH first to pull logs.", "Vui lòng kết nối SSH trước để kéo log."), "LinuxFW Controller", MessageBoxButtons.OK, MessageBoxIcon.Information);
+                return;
+            }
+            if (!Ssh.IsAgentInstalled)
+            {
+                MessageBox.Show(this, Utils.T("Per-app block logs require linuxfw daemon on the Linux host.", "Log chặn theo App yêu cầu cài đặt dịch vụ linuxfw trên máy chủ Linux."), "LinuxFW Controller", MessageBoxButtons.OK, MessageBoxIcon.Information);
+                return;
+            }
+            SetBusy(true);
+            lblStatus.Text = Utils.T("Pulling logs from Linux...", "Đang kéo log từ Linux...");
+            try
+            {
+                var logs = await Ssh.GetBlockedLogsAsync(500);
+                RemoteHistoryStore.AppendUnique(HostId, logs);
+                await LoadDaysAsync();
+            }
+            catch (Exception ex) { if (!IsDisposed) MessageBox.Show(this, ex.Message, "LinuxFW Controller", MessageBoxButtons.OK, MessageBoxIcon.Error); }
+            finally { SetBusy(false); }
         }
 
         private async Task LoadDaysAsync()
@@ -176,11 +225,22 @@ namespace LinuxFWController
             int pages = Math.Max(1, (DayTotal + DayPageSize - 1) / DayPageSize);
             lblPage.Text = $"{PageIdx + 1} / {pages}";
             lblTotal.Text = $"Days: {Days.Length} | Total: {TotalAll:N0} | File: {Utils.FormatByteCount(RemoteHistoryStore.GetFileSizeBytes(HostId))}";
-            lblStatus.Text = $"Day: {DayTotal:N0} | Showing: {Filtered.Count:N0}";
+            if (Days.Length == 0)
+            {
+                lblStatus.Text = Ssh.IsConnected && !Ssh.IsAgentInstalled
+                    ? Utils.T("Native mode (no linuxfw per-app logs)", "Chế độ Native (cần linuxfw để có log theo App)")
+                    : Utils.T("Empty — click 'Pull Linux Logs' to fetch", "Chưa có log — bấm 'Kéo log Linux' để tải");
+            }
+            else
+            {
+                lblStatus.Text = $"Day: {DayTotal:N0} | Showing: {Filtered.Count:N0}";
+            }
         }
 
         private void DeleteSelected()
         {
+            if (list.SelectedIndices.Count == 0) return;
+            if (MessageBox.Show(this, Utils.T($"Delete {list.SelectedIndices.Count} selected log entry(ies)?", $"Xóa {list.SelectedIndices.Count} dòng log đã chọn?"), "LinuxFW Controller", MessageBoxButtons.YesNo, MessageBoxIcon.Warning) != DialogResult.Yes) return;
             var ids = new HashSet<string>();
             foreach (int i in list.SelectedIndices) if (i >= 0 && i < Filtered.Count) ids.Add(Filtered[i].Id);
             RemoteHistoryStore.DeleteByIds(HostId, ids);

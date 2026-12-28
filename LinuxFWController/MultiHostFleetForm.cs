@@ -28,9 +28,12 @@ namespace LinuxFWController
         private readonly ListView lvFleet;
         private readonly ComboBox cmbSource, cmbBatchMode;
         private readonly CheckBox chkApps, chkLan, chkDocker, chkBlocklists, chkSched, chkSec, chkKeepSshMode;
-        private readonly Button btnCheckAll, btnDeployBatch, btnApplyMode, btnSync;
+        private readonly Button btnCheckAll, btnDeployBatch, btnApplyMode, btnSync, btnCancelOp;
+        private readonly ProgressBar pbFleet;
+        private readonly Label lblFleetProgress;
         private readonly TextBox txtLog;
         private readonly bool IsDark;
+        private CancellationTokenSource? OpCts;
 
         public MultiHostFleetForm(AppConfig cfg, SshLinuxFwClient activeSsh, Func<string, Task>? onSelectHostConnect = null)
         {
@@ -44,6 +47,9 @@ namespace LinuxFWController
             this.StartPosition = FormStartPosition.CenterParent;
             this.ClientSize = new Size(1020, 650);
             this.MinimumSize = new Size(860, 560);
+            this.KeyPreview = true;
+            this.KeyDown += (_, e) => { if (e.KeyCode == Keys.F5 && OpCts == null) { e.Handled = true; _ = RefreshFleetAsync(); } };
+            this.FormClosing += (_, _) => { try { OpCts?.Cancel(); } catch { } };
 
             var lblTop = new Label
             {
@@ -83,13 +89,13 @@ namespace LinuxFWController
             };
 
             int gy = 22;
-            btnCheckAll = new Button { Text = Utils.T("Check All Servers", "Kiểm tra tất cả Server"), Location = new Point(12, gy), Size = new Size(175, 28), Image = AppIcons.RefreshBitmap, TextImageRelation = TextImageRelation.ImageBeforeText };
+            btnCheckAll = new Button { Text = Utils.T("Check All Servers", "Kiểm tra trạng thái"), Location = new Point(12, gy), Size = new Size(175, 28), Image = AppIcons.RefreshBitmap, TextImageRelation = TextImageRelation.ImageBeforeText };
             btnCheckAll.Click += async (_, _) => await RefreshFleetAsync();
 
-            var btnSelAll = new Button { Text = Utils.T("Check All", "Tích tất cả"), Location = new Point(195, gy), Size = new Size(95, 28) };
+            var btnSelAll = new Button { Text = Utils.T("Select All", "Chọn tất cả"), Location = new Point(195, gy), Size = new Size(95, 28) };
             btnSelAll.Click += (_, _) => { foreach (ListViewItem li in lvFleet.Items) li.Checked = true; };
 
-            var btnSelNone = new Button { Text = Utils.T("Uncheck All", "Bỏ tích"), Location = new Point(296, gy), Size = new Size(85, 28) };
+            var btnSelNone = new Button { Text = Utils.T("Select None", "Bỏ chọn"), Location = new Point(296, gy), Size = new Size(85, 28) };
             btnSelNone.Click += (_, _) => { foreach (ListViewItem li in lvFleet.Items) li.Checked = false; };
 
             btnDeployBatch = new Button { Text = Utils.T("Batch Install/Update linuxfw", "Cài/Cập nhật linuxfw (đã tích)"), Location = new Point(390, gy), Size = new Size(215, 28) };
@@ -141,13 +147,19 @@ namespace LinuxFWController
                 Font = new Font("Consolas", 8.75f)
             };
 
+            pbFleet = new ProgressBar { Location = new Point(12, 614), Size = new Size(220, 18), Anchor = AnchorStyles.Bottom | AnchorStyles.Left, Visible = false };
+            lblFleetProgress = new Label { Location = new Point(240, 614), Size = new Size(560, 20), Anchor = AnchorStyles.Bottom | AnchorStyles.Left | AnchorStyles.Right, AutoEllipsis = true };
+            btnCancelOp = new Button { Text = Utils.T("Stop", "Dừng"), Location = new Point(814, 608), Size = new Size(92, 30), Anchor = AnchorStyles.Bottom | AnchorStyles.Right, Enabled = false };
+            btnCancelOp.Click += (_, _) => { try { OpCts?.Cancel(); btnCancelOp.Enabled = false; lblFleetProgress.Text = Utils.T("Cancelling...", "Đang dừng..."); } catch { } };
             var btnClose = new Button { Text = Utils.T("Close", "Đóng"), DialogResult = DialogResult.OK, Location = new Point(914, 608), Size = new Size(94, 30), Anchor = AnchorStyles.Bottom | AnchorStyles.Right };
             this.CancelButton = btnClose;
 
-            Controls.AddRange(new Control[] { lblTop, lvFleet, grpOps, txtLog, btnClose });
+            Controls.AddRange(new Control[] { lblTop, lvFleet, grpOps, txtLog, pbFleet, lblFleetProgress, btnCancelOp, btnClose });
             Utils.ApplyTheme(this, cfg, lvFleet);
 
             PopulateInitialRows();
+            if (Config.Hosts.Count == 0)
+                lblFleetProgress.Text = Utils.T("No saved SSH servers yet — add a host from Dashboard first.", "Chưa có máy chủ SSH nào — hãy thêm máy chủ ở màn hình chính.");
         }
 
         private void PopulateInitialRows()
@@ -184,9 +196,38 @@ namespace LinuxFWController
             return items;
         }
 
-        private void SetBusy(bool busy)
+        private CancellationToken BeginBusy(int totalSteps, string statusPrefix)
         {
-            btnCheckAll.Enabled = btnDeployBatch.Enabled = btnApplyMode.Enabled = btnSync.Enabled = !busy;
+            OpCts?.Dispose();
+            OpCts = new CancellationTokenSource();
+            UseWaitCursor = true;
+            btnCheckAll.Enabled = btnDeployBatch.Enabled = btnApplyMode.Enabled = btnSync.Enabled = false;
+            btnCancelOp.Enabled = true;
+            pbFleet.Minimum = 0;
+            pbFleet.Maximum = Math.Max(1, totalSteps);
+            pbFleet.Value = 0;
+            pbFleet.Visible = totalSteps > 0;
+            lblFleetProgress.Text = totalSteps > 0 ? $"{statusPrefix} (0/{totalSteps})..." : statusPrefix;
+            return OpCts.Token;
+        }
+
+        private void AdvanceProgress(string statusPrefix)
+        {
+            if (IsDisposed) return;
+            if (pbFleet.Visible && pbFleet.Value < pbFleet.Maximum) pbFleet.Value++;
+            lblFleetProgress.Text = $"{statusPrefix} ({pbFleet.Value}/{pbFleet.Maximum})";
+        }
+
+        private void EndBusy(string? finalText = null)
+        {
+            OpCts?.Dispose();
+            OpCts = null;
+            if (IsDisposed) return;
+            UseWaitCursor = false;
+            btnCheckAll.Enabled = btnDeployBatch.Enabled = btnApplyMode.Enabled = btnSync.Enabled = true;
+            btnCancelOp.Enabled = false;
+            pbFleet.Visible = false;
+            if (finalText != null) lblFleetProgress.Text = finalText;
         }
 
         private void LogLine(string line)
@@ -197,7 +238,10 @@ namespace LinuxFWController
 
         private async Task RefreshFleetAsync()
         {
-            SetBusy(true);
+            int count = lvFleet.Items.Count;
+            if (count == 0) return;
+            string prefix = Utils.T("Checking hosts", "Đang kiểm tra");
+            var ct = BeginBusy(count, prefix);
             using var gate = new SemaphoreSlim(4);
             var tasks = new List<Task>();
 
@@ -210,6 +254,16 @@ namespace LinuxFWController
                     await gate.WaitAsync();
                     try
                     {
+                        if (ct.IsCancellationRequested)
+                        {
+                            BeginInvoke((Action)(() =>
+                            {
+                                if (IsDisposed) return;
+                                row.SubItems[1].Text = Utils.T("Cancelled", "Đã hủy");
+                                AdvanceProgress(prefix);
+                            }));
+                            return;
+                        }
                         using var cli = new SshLinuxFwClient();
                         await cli.ConnectAsync(prof);
                         bool installed = await cli.IsAgentInstalledAsync();
@@ -224,6 +278,7 @@ namespace LinuxFWController
                                 row.SubItems[4].Text = "-";
                                 row.SubItems[5].Text = "-";
                                 row.BackColor = Utils.GetDisabledRowBackColor(IsDark);
+                                AdvanceProgress(prefix);
                             }));
                             return;
                         }
@@ -242,6 +297,7 @@ namespace LinuxFWController
                             row.SubItems[4].Text = $"{st.AppExceptionsCount} / {st.LanRulesCount} / {st.Config.DockerRules.Count} / {st.Config.IcmpPingMode}";
                             row.SubItems[5].Text = $"{Utils.FormatByteRate(cli.TotalTxBytesPerSec)} / {Utils.FormatByteRate(cli.TotalRxBytesPerSec)}";
                             row.BackColor = st.Mode == "BlockAll" ? Utils.GetBlockedRowBackColor(IsDark) : Color.Empty;
+                            AdvanceProgress(prefix);
                         }));
                     }
                     catch (Exception ex)
@@ -252,6 +308,7 @@ namespace LinuxFWController
                             row.SubItems[1].Text = Utils.T("Error", "Lỗi SSH");
                             row.SubItems[2].Text = ex.Message;
                             row.BackColor = Utils.GetBlockedRowBackColor(IsDark);
+                            AdvanceProgress(prefix);
                         }));
                     }
                     finally { gate.Release(); }
@@ -262,8 +319,12 @@ namespace LinuxFWController
             AppConfigStore.Save(Config);
             if (!IsDisposed)
             {
-                LogLine(Utils.T("Completed status refresh for all hosts.", "Đã kiểm tra xong trạng thái tất cả máy chủ."));
-                SetBusy(false);
+                bool cancelled = ct.IsCancellationRequested;
+                string doneMsg = cancelled
+                    ? Utils.T("Status refresh cancelled.", "Đã dừng kiểm tra trạng thái.")
+                    : Utils.T("Completed status refresh for all hosts.", "Đã kiểm tra xong trạng thái tất cả máy chủ.");
+                LogLine(doneMsg);
+                EndBusy(doneMsg);
             }
         }
 
@@ -271,11 +332,13 @@ namespace LinuxFWController
         {
             var items = GetCheckedHostItems();
             if (items.Count == 0) { MessageBox.Show(this, Utils.T("Check at least one server.", "Vui lòng tích chọn ít nhất 1 máy chủ."), "LinuxFW Controller"); return; }
-            SetBusy(true);
+            string prefix = Utils.T("Deploying linuxfw", "Đang cài/cập nhật");
+            var ct = BeginBusy(items.Count, prefix);
             try
             {
                 foreach (var row in items)
                 {
+                    if (ct.IsCancellationRequested) { LogLine(Utils.T("Batch install cancelled.", "Đã dừng cài đặt hàng loạt.")); break; }
                     if (row.Tag is not SshHostProfile prof) continue;
                     LogLine($"Install/Update linuxfw -> {prof} ...");
                     try
@@ -299,10 +362,11 @@ namespace LinuxFWController
                         LogLine($"OK: {prof.Host} (v{st.DaemonVersion})");
                     }
                     catch (Exception ex) { LogLine($"FAILED {prof.Host}: {ex.Message}"); }
+                    AdvanceProgress(prefix);
                 }
-                await RefreshFleetAsync();
+                if (!ct.IsCancellationRequested) { EndBusy(); await RefreshFleetAsync(); }
             }
-            finally { if (!IsDisposed) SetBusy(false); }
+            finally { if (OpCts != null) EndBusy(); }
         }
 
         private async Task BatchSetModeAsync()
@@ -310,11 +374,13 @@ namespace LinuxFWController
             var items = GetCheckedHostItems();
             if (items.Count == 0) { MessageBox.Show(this, Utils.T("Check at least one server.", "Vui lòng tích chọn ít nhất 1 máy chủ."), "LinuxFW Controller"); return; }
             string mode = cmbBatchMode.SelectedItem?.ToString() ?? "Normal";
-            SetBusy(true);
+            string prefix = Utils.T($"Setting mode {mode}", $"Đổi chế độ {mode}");
+            var ct = BeginBusy(items.Count, prefix);
             try
             {
                 foreach (var row in items)
                 {
+                    if (ct.IsCancellationRequested) { LogLine(Utils.T("Batch mode update cancelled.", "Đã dừng đổi chế độ hàng loạt.")); break; }
                     if (row.Tag is not SshHostProfile prof) continue;
                     try
                     {
@@ -324,10 +390,11 @@ namespace LinuxFWController
                         LogLine($"Mode -> {mode} OK: {prof.Host}");
                     }
                     catch (Exception ex) { LogLine($"Mode FAILED {prof.Host}: {ex.Message}"); }
+                    AdvanceProgress(prefix);
                 }
-                await RefreshFleetAsync();
+                if (!ct.IsCancellationRequested) { EndBusy(); await RefreshFleetAsync(); }
             }
-            finally { if (!IsDisposed) SetBusy(false); }
+            finally { if (OpCts != null) EndBusy(); }
         }
 
         private async Task BatchSyncAsync()
@@ -336,7 +403,8 @@ namespace LinuxFWController
             if (items.Count == 0) { MessageBox.Show(this, Utils.T("Check at least one target server.", "Vui lòng tích chọn ít nhất 1 máy chủ đích."), "LinuxFW Controller"); return; }
             if (cmbSource.SelectedItem is not SourceChoice srcChoice) return;
 
-            SetBusy(true);
+            string prefix = Utils.T("Syncing config", "Đang đồng bộ");
+            var ct = BeginBusy(items.Count, prefix);
             try
             {
                 LinuxFwServerConfig srcCfg;
@@ -368,10 +436,12 @@ namespace LinuxFWController
 
                 foreach (var row in items)
                 {
+                    if (ct.IsCancellationRequested) { LogLine(Utils.T("Batch sync cancelled.", "Đã dừng đồng bộ hàng loạt.")); break; }
                     if (row.Tag is not SshHostProfile targetProf) continue;
                     if (srcChoice.Profile != null && string.Equals(targetProf.Id, srcChoice.Profile.Id, StringComparison.Ordinal))
                     {
                         LogLine($"SKIP (source == target): {targetProf.Host}");
+                        AdvanceProgress(prefix);
                         continue;
                     }
                     LogLine($"Sync -> {targetProf} ...");
@@ -400,11 +470,12 @@ namespace LinuxFWController
                         LogLine($"SYNC OK: {targetProf.Host}");
                     }
                     catch (Exception ex) { LogLine($"SYNC FAILED {targetProf.Host}: {ex.Message}"); }
+                    AdvanceProgress(prefix);
                 }
-                await RefreshFleetAsync();
+                if (!ct.IsCancellationRequested) { EndBusy(); await RefreshFleetAsync(); }
             }
             catch (Exception ex) { LogLine($"ERROR loading source config: {ex.Message}"); }
-            finally { if (!IsDisposed) SetBusy(false); }
+            finally { if (OpCts != null) EndBusy(); }
         }
 
         private async Task ConnectHighlightedHostAsync()

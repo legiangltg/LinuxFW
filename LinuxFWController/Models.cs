@@ -34,6 +34,8 @@ namespace LinuxFWController
         public string LastOsSummary { get; set; } = string.Empty;
         public DateTime LastConnectedUtc { get; set; } = DateTime.MinValue;
         public string Notes { get; set; } = string.Empty;
+        public string TrustedHostKeyFingerprint { get; set; } = string.Empty;
+        public string TrustedJumpHostKeyFingerprint { get; set; } = string.Empty;
 
         public override string ToString()
         {
@@ -320,6 +322,9 @@ namespace LinuxFWController
         public long BytesReceived { get; set; }
         public long SendBps { get; set; }
         public long RecvBps { get; set; }
+        public double CpuPercent { get; set; }
+        public long MemoryBytes { get; set; }
+        public bool HasResourceStats { get; set; }
         public bool IsBlockedLog { get; set; }
         public string BlockedReason { get; set; } = string.Empty;
     }
@@ -343,6 +348,9 @@ namespace LinuxFWController
         public string UnitName { get; set; } = string.Empty;
         public string ExePath { get; set; } = string.Empty;
         public string CommandLine { get; set; } = string.Empty;
+        public double CpuPercent { get; set; }
+        public long MemoryBytes { get; set; }
+        public bool HasResourceStats { get; set; }
     }
 
     public sealed class HistoryDayInfo
@@ -384,6 +392,7 @@ namespace LinuxFWController
         public bool ConnectionsProcessTree { get; set; } = false;
         public int ConnectionsRefreshSeconds { get; set; } = 3;
         public bool AutoBackupOnChange { get; set; } = true;
+        public bool AutoConnectLastHostOnStartup { get; set; } = false;
 
         public SshHostProfile? GetActiveHost()
         {

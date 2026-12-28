@@ -16,7 +16,7 @@ namespace LinuxFWController
         private readonly ListView list;
         private readonly CheckBox chkShowActive, chkShowListen, chkShowBlocked, chkShowInternet, chkShowLocal, chkProcessTree, chkAutoRefresh;
         private readonly NumericUpDown numBlockedSec, numRefreshSec;
-        private readonly TextBox txtFilter;
+        private readonly TextBox txtFilter, txtSelectedDetail;
         private readonly Label lblStatus;
         private readonly System.Windows.Forms.Timer refreshTimer;
 
@@ -35,17 +35,22 @@ namespace LinuxFWController
 
             Controls.Add(new Label { Text = Utils.T("Filter:", "Lọc:"), Location = new Point(12, 13), AutoSize = true });
             txtFilter = new TextBox { Location = new Point(54, 10), Width = 320 };
+            Utils.SetPlaceholder(txtFilter, Utils.T("Filter by app, PID, IP, port, ipv4/ipv6, note...", "Lọc theo app, PID, IP, cổng, ipv4/ipv6, ghi chú..."));
             txtFilter.TextChanged += (_, _) => RenderRows();
             var btnClear = new Button { Text = Utils.T("Clear", "Xóa lọc"), Location = new Point(380, 9), Size = new Size(68, 24) };
             btnClear.Click += (_, _) => txtFilter.Clear();
             lblStatus = new Label { Location = new Point(460, 13), Size = new Size(640, 18), Anchor = AnchorStyles.Top | AnchorStyles.Left | AnchorStyles.Right, AutoEllipsis = true };
             var btnMgr = new Button { Text = Utils.T("App Rules Manager...", "Quản lý Quy tắc App..."), Location = new Point(1110, 9), Size = new Size(158, 24), Anchor = AnchorStyles.Top | AnchorStyles.Right };
-            btnMgr.Click += (_, _) => HostCtrl.ShowRulesManager();
+            btnMgr.Click += (_, _) => HostCtrl.ShowRulesManager(0, this);
 
             var ctx = new ContextMenuStrip();
             ctx.Items.Add(Utils.T("Create Per-App Rule (1/2/3 ĐK)...", "Tạo quy tắc App/IP/Port (1/2/3 ĐK)..."), AppIcons.AddBitmap, (_, _) => OpenQuickBuilder());
             ctx.Items.Add(Utils.T("Allow Selected App (In && Out)", "Cho phép App này (Chiều Vào && Chiều Ra)"), AppIcons.AddBitmap, async (_, _) => await QuickAppPolicyAsync("UnrestrictedTcpUdp"));
             ctx.Items.Add(Utils.T("Hard Block Selected App", "Chặn cứng App này"), AppIcons.RemoveBitmap, async (_, _) => await QuickAppPolicyAsync("HardBlock"));
+            ctx.Items.Add(new ToolStripSeparator());
+            ctx.Items.Add(Utils.T("Copy Remote IP", "Sao chép IP đích"), null, (_, _) => CopySelectedField(r => r.RemoteAddress));
+            ctx.Items.Add(Utils.T("Copy Executable Path", "Sao chép Đường dẫn App"), null, (_, _) => CopySelectedField(r => r.ExePath));
+            ctx.Items.Add(Utils.T("Copy Command Line", "Sao chép Dòng lệnh"), null, (_, _) => CopySelectedField(r => r.CommandLine));
             ctx.Items.Add(new ToolStripSeparator());
             ctx.Items.Add(Utils.T("Lookup IP Info...", "Tra cứu IP..."), AppIcons.InfoBitmap, async (_, _) => await LookupIpAsync());
             ctx.Items.Add(Utils.T("Edit Note...", "Sửa ghi chú..."), AppIcons.EditBitmap, (_, _) => EditNote());
@@ -53,11 +58,13 @@ namespace LinuxFWController
             ctx.Opening += (_, e) => { MenuOpen = true; if (list.SelectedItems.Count == 0) e.Cancel = true; };
             ctx.Closed += (_, _) => MenuOpen = false;
 
-            list = new ListView { Location = new Point(12, 42), Size = new Size(1256, 488), Anchor = AnchorStyles.Top | AnchorStyles.Bottom | AnchorStyles.Left | AnchorStyles.Right, View = View.Details, FullRowSelect = true, GridLines = true, HideSelection = false, MultiSelect = true, ContextMenuStrip = ctx };
+            list = new ListView { Location = new Point(12, 42), Size = new Size(1256, 460), Anchor = AnchorStyles.Top | AnchorStyles.Bottom | AnchorStyles.Left | AnchorStyles.Right, View = View.Details, FullRowSelect = true, GridLines = true, HideSelection = false, MultiSelect = true, ContextMenuStrip = ctx };
             list.Columns.Add(Utils.T("Process (PID)", "Tiến trình (PID)"), 145);
-            list.Columns.Add(Utils.T("Executable Path", "Đường dẫn App"), 215);
-            list.Columns.Add(Utils.T("Service Unit", "Dịch vụ systemd"), 125);
-            list.Columns.Add(Utils.T("Proto", "Giao thức"), 50);
+            list.Columns.Add("CPU", 58);
+            list.Columns.Add("RAM", 76);
+            list.Columns.Add(Utils.T("Executable Path", "Đường dẫn App"), 205);
+            list.Columns.Add(Utils.T("Service Unit", "Dịch vụ systemd"), 120);
+            list.Columns.Add(Utils.T("Proto", "Giao thức"), 86);
             list.Columns.Add(Utils.T("L.Port", "Cổng nguồn"), 64);
             list.Columns.Add(Utils.T("Local IP", "IP nguồn"), 110);
             list.Columns.Add(Utils.T("R.Port", "Cổng đích"), 64);
@@ -71,8 +78,11 @@ namespace LinuxFWController
             list.Columns.Add(Utils.T("TX Rate", "Gửi/s"), 78);
             list.Columns.Add(Utils.T("RX Rate", "Nhận/s"), 78);
             list.DoubleClick += (_, _) => EditNote();
-            ListViewSortHelper.Attach(list, col => col switch { 4 or 6 => SortColumnKind.Numeric, 5 or 7 => SortColumnKind.IpAddress, 14 or 15 => SortColumnKind.ByteSize, _ => SortColumnKind.Text });
+            list.SelectedIndexChanged += (_, _) => UpdateSelectedDetail();
+            ListViewSortHelper.Attach(list, col => col switch { 1 or 6 or 8 => SortColumnKind.Numeric, 2 or 16 or 17 => SortColumnKind.ByteSize, 7 or 9 => SortColumnKind.IpAddress, _ => SortColumnKind.Text });
             Utils.SetDoubleBuffering(list, true);
+
+            txtSelectedDetail = new TextBox { Location = new Point(12, 508), Size = new Size(1256, 22), ReadOnly = true, Anchor = AnchorStyles.Bottom | AnchorStyles.Left | AnchorStyles.Right, Text = Utils.T("Select a row to inspect full executable path, endpoints, and command line.", "Chọn một dòng để xem nhanh đường dẫn, endpoint và dòng lệnh đầy đủ.") };
 
             int y1 = 542, y2 = 576;
             chkShowActive = new CheckBox { Text = Utils.T("Established", "Đang kết nối"), Location = new Point(12, y1), AutoSize = true, Anchor = AnchorStyles.Bottom | AnchorStyles.Left, Checked = cfg.ConnectionsShowActive };
@@ -95,7 +105,7 @@ namespace LinuxFWController
             var btnClose = new Button { Text = Utils.T("Close", "Đóng"), DialogResult = DialogResult.OK, Location = new Point(1168, y2 - 4), Size = new Size(100, 30), Anchor = AnchorStyles.Bottom | AnchorStyles.Right };
             this.CancelButton = btnClose;
 
-            Controls.AddRange(new Control[] { txtFilter, btnClear, lblStatus, btnMgr, list, chkShowActive, chkShowListen, chkShowBlocked, numBlockedSec, chkShowInternet, chkShowLocal, chkProcessTree, chkAutoRefresh, numRefreshSec, pnlLeg, btnRef, btnClose });
+            Controls.AddRange(new Control[] { txtFilter, btnClear, lblStatus, btnMgr, list, txtSelectedDetail, chkShowActive, chkShowListen, chkShowBlocked, numBlockedSec, chkShowInternet, chkShowLocal, chkProcessTree, chkAutoRefresh, numRefreshSec, pnlLeg, btnRef, btnClose });
 
             refreshTimer = new System.Windows.Forms.Timer { Interval = (int)numRefreshSec.Value * 1000 };
             refreshTimer.Tick += async (_, _) => { if (!IsDisposed && !MenuOpen && chkAutoRefresh.Checked) await FetchAndRenderAsync(); };
@@ -156,12 +166,14 @@ namespace LinuxFWController
                     var net = Utils.ClassifyIp(b.RemoteIP);
                     if (net == RemoteNetworkKind.Internet && !chkShowInternet.Checked) continue;
                     if ((net == RemoteNetworkKind.Local || net == RemoteNetworkKind.Loopback) && !chkShowLocal.Checked) continue;
+                    var pm = (b.PID > 0 && Ssh.LastProcessMetrics != null && Ssh.LastProcessMetrics.TryGetValue(b.PID, out var foundPm)) ? foundPm : null;
                     merged.Add(new RemoteConnectionRow
                     {
                         Pid = b.PID, ParentPid = b.PPID, ProcessName = b.ProcessName, ExePath = b.ExePath, ServiceUnit = b.ServiceUnit,
                         Protocol = b.Protocol, LocalPort = b.LocalPort, LocalAddress = b.LocalIP, RemotePort = b.RemotePort, RemoteAddress = b.RemoteIP,
                         Network = net, Direction = b.Direction, State = $"BLOCKED ({b.Reason})", Timestamp = b.TimestampUtc.ToLocalTime(),
-                        UserName = b.UserName, CommandLine = b.CommandLine, IsBlockedLog = true, BlockedReason = b.Reason
+                        UserName = b.UserName, CommandLine = b.CommandLine, IsBlockedLog = true, BlockedReason = b.Reason,
+                        CpuPercent = pm?.CpuPercent ?? 0, MemoryBytes = pm?.MemoryBytes ?? 0, HasResourceStats = pm?.HasResourceStats ?? false
                     });
                 }
             }
@@ -179,6 +191,7 @@ namespace LinuxFWController
                     || r.RemoteAddress.IndexOf(q, StringComparison.OrdinalIgnoreCase) >= 0
                     || r.RemotePort.ToString().Contains(q)
                     || r.LocalPort.ToString().Contains(q)
+                    || ((Utils.IsIPv6Address(r.LocalAddress) || Utils.IsIPv6Address(r.RemoteAddress)) ? "ipv6" : "ipv4").Contains(q.ToLowerInvariant())
                     || (!string.IsNullOrEmpty(note) && note!.IndexOf(q, StringComparison.OrdinalIgnoreCase) >= 0);
             }).ToList();
             if (chkProcessTree.Checked) merged.Sort((a, b) => { int c = a.ParentPid.CompareTo(b.ParentPid); return c != 0 ? c : a.Pid.CompareTo(b.Pid); });
@@ -189,9 +202,16 @@ namespace LinuxFWController
             {
                 string title = r.Pid > 0 ? (chkProcessTree.Checked && r.ParentPid > 1 ? $"  └─ {r.ProcessName} ({r.Pid})" : $"{r.ProcessName} ({r.Pid})") : r.ProcessName;
                 Config.ConnectionNotes.TryGetValue($"{hostId}|{r.ExePath}|{r.RemoteAddress}", out string? note);
+                string cpuTxt = (r.Pid > 0 && r.HasResourceStats)
+                    ? string.Format(System.Globalization.CultureInfo.InvariantCulture, "{0:0.0}%", r.CpuPercent)
+                    : "-";
+                string ramTxt = (r.Pid > 0 && r.HasResourceStats)
+                    ? Utils.FormatByteCount(r.MemoryBytes)
+                    : "-";
+                string protoLabel = $"{r.Protocol} ({((Utils.IsIPv6Address(r.LocalAddress) || Utils.IsIPv6Address(r.RemoteAddress)) ? "IPv6" : "IPv4")})";
                 var li = new ListViewItem(new[]
                 {
-                    title, r.ExePath, r.ServiceUnit, r.Protocol, r.LocalPort.ToString(), r.LocalAddress, r.RemotePort.ToString(), r.RemoteAddress,
+                    title, cpuTxt, ramTxt, r.ExePath, r.ServiceUnit, protoLabel, r.LocalPort.ToString(), r.LocalAddress, r.RemotePort.ToString(), r.RemoteAddress,
                     Utils.FormatNetworkKind(r.Network), r.Direction, r.State, r.UserName, r.CommandLine, note ?? "",
                     Utils.FormatByteRate(r.SendBps), Utils.FormatByteRate(r.RecvBps)
                 }) { Tag = r };
@@ -200,7 +220,12 @@ namespace LinuxFWController
                 list.Items.Add(li);
             }
             list.EndUpdate();
-            lblStatus.Text = $"{merged.Count} row(s) | Up {Utils.FormatByteRate(Ssh.TotalTxBytesPerSec)} / Down {Utils.FormatByteRate(Ssh.TotalRxBytesPerSec)}";
+            string hostRes = Ssh.HostMemTotalBytes > 0
+                ? string.Format(System.Globalization.CultureInfo.InvariantCulture, " | CPU {0:0.0}% | RAM {1} / {2} ({3:0}%)",
+                    Ssh.HostCpuPercent, Utils.FormatByteCount(Ssh.HostMemUsedBytes), Utils.FormatByteCount(Ssh.HostMemTotalBytes),
+                    100.0 * Ssh.HostMemUsedBytes / Ssh.HostMemTotalBytes)
+                : string.Empty;
+            lblStatus.Text = $"{merged.Count} row(s){hostRes} | Up {Utils.FormatByteRate(Ssh.TotalTxBytesPerSec)} / Down {Utils.FormatByteRate(Ssh.TotalRxBytesPerSec)}";
         }
 
         private void OpenQuickBuilder()
@@ -229,7 +254,10 @@ namespace LinuxFWController
         private async Task LookupIpAsync()
         {
             if (list.SelectedItems.Count == 1 && list.SelectedItems[0].Tag is RemoteConnectionRow r && IPAddress.TryParse(r.RemoteAddress, out var ip))
-                MessageBox.Show(this, await IpInfoLookupHelper.LookupFormattedIpInfoAsync(ip), $"IP Info - {ip}");
+            {
+                string info = await IpInfoLookupHelper.LookupFormattedIpInfoAsync(ip);
+                if (!IsDisposed && !Disposing) MessageBox.Show(this, info, $"IP Info - {ip}");
+            }
         }
 
         private void EditNote()
@@ -244,6 +272,24 @@ namespace LinuxFWController
             var ca = new Button { Text = "Cancel", DialogResult = DialogResult.Cancel, Location = new Point(288, 70), Size = new Size(78, 28) };
             f.AcceptButton = ok; f.CancelButton = ca; f.Controls.AddRange(new Control[] { tb, ok, ca });
             if (f.ShowDialog(this) == DialogResult.OK) { if (string.IsNullOrWhiteSpace(tb.Text)) Config.ConnectionNotes.Remove(k); else Config.ConnectionNotes[k] = tb.Text.Trim(); AppConfigStore.Save(Config); RenderRows(); }
+        }
+
+        private void UpdateSelectedDetail()
+        {
+            if (list.SelectedItems.Count != 1 || list.SelectedItems[0].Tag is not RemoteConnectionRow r)
+            {
+                txtSelectedDetail.Text = Utils.T("Select a row to inspect full executable path, endpoints, and command line.", "Chọn một dòng để xem nhanh đường dẫn, endpoint và dòng lệnh đầy đủ.");
+                return;
+            }
+            string app = string.IsNullOrEmpty(r.ExePath) ? r.ProcessName : r.ExePath;
+            txtSelectedDetail.Text = $"[{r.State}] {app} | {r.LocalAddress}:{r.LocalPort} -> {r.RemoteAddress}:{r.RemotePort} | Cmd: {(string.IsNullOrEmpty(r.CommandLine) ? "-" : r.CommandLine)}";
+        }
+
+        private void CopySelectedField(Func<RemoteConnectionRow, string> selector)
+        {
+            if (list.SelectedItems.Count != 1 || list.SelectedItems[0].Tag is not RemoteConnectionRow r) return;
+            string val = selector(r) ?? string.Empty;
+            if (!string.IsNullOrWhiteSpace(val)) Clipboard.SetText(val);
         }
 
         private async Task KillSelectedPidAsync()

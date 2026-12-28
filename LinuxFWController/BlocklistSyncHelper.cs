@@ -51,7 +51,13 @@ namespace LinuxFWController
             AddIfMissing("Spamhaus DROP (IPv4 CIDR)", "https://www.spamhaus.org/drop/drop.txt", false);
         }
 
-        internal static async Task<string> DownloadTextAsync(string url) => await Http.GetStringAsync(url).ConfigureAwait(false);
+        internal static async Task<string> DownloadTextAsync(string url)
+        {
+            if (!Uri.TryCreate((url ?? string.Empty).Trim(), UriKind.Absolute, out Uri? uri)
+                || (uri.Scheme != Uri.UriSchemeHttp && uri.Scheme != Uri.UriSchemeHttps))
+                throw new InvalidOperationException(Utils.T("Only http:// and https:// feed URLs are allowed.", "Chỉ hỗ trợ URL nguồn bắt đầu bằng http:// hoặc https://."));
+            return await Http.GetStringAsync(uri).ConfigureAwait(false);
+        }
 
         internal static string ExtractCustomBlockSection(string remoteEtcHosts)
         {

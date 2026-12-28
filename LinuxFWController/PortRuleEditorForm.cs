@@ -296,12 +296,14 @@ namespace LinuxFWController
         private readonly TextBox txtTarget, txtLocalPorts, txtRemotePorts, txtRemoteIp, txtName;
         private readonly CheckBox chkKernelBlocklist, chkDisabled;
         private readonly Button btnPresets, btnLan, btnAnyIp;
+        private readonly bool NativeOnlyMode;
 
         public PortRuleEditModel Result { get; }
 
         public PortRuleEditorForm(PortRuleEditModel? initial, IEnumerable<RemoteNetInterfaceInfo> interfaces, AppConfig cfg, bool isDuplicate = false, HostStatusSnapshot? hostStatus = null)
         {
             Result = initial ?? new PortRuleEditModel();
+            NativeOnlyMode = string.Equals(hostStatus?.DaemonVersion, "Native Only", StringComparison.OrdinalIgnoreCase);
             this.Text = isDuplicate
                 ? Utils.T("Duplicate Port Rule - LinuxFW", "Nhân bản quy tắc Cổng - LinuxFW")
                 : Utils.T("Port Rule Editor - LinuxFW", "Cấu hình chi tiết quy tắc Cổng - LinuxFW");
@@ -437,8 +439,10 @@ namespace LinuxFWController
             string nf = (st?.NativeFirewall ?? string.Empty).ToLowerInvariant();
             bool hasUfw = st == null || st.UfwInstalled || nf.Contains("ufw") || cur.Contains("ufw");
             bool hasFwd = st == null || st.FirewalldInstalled || nf.Contains("firewalld") || cur.Contains("firewalld");
+            bool nativeOnly = string.Equals(st?.DaemonVersion, "Native Only", StringComparison.OrdinalIgnoreCase);
 
-            cmb.Items.Add(new NativeBackendItem("", Utils.T("LinuxFW Only (do not write UFW/firewalld)", "Chỉ LinuxFW (không ghi vào UFW/firewalld)")));
+            if (!nativeOnly || (!hasUfw && !hasFwd))
+                cmb.Items.Add(new NativeBackendItem("", Utils.T("LinuxFW Only (do not write UFW/firewalld)", "Chỉ LinuxFW (không ghi vào UFW/firewalld)")));
             if (hasUfw) cmb.Items.Add(new NativeBackendItem("ufw", Utils.T("Sync with UFW (create / edit / delete in UFW)", "Đồng bộ UFW (tạo / sửa / xóa trực tiếp UFW)")));
             if (hasFwd) cmb.Items.Add(new NativeBackendItem("firewalld", Utils.T("Sync with firewalld (create / edit / delete in firewalld)", "Đồng bộ firewalld (tạo / sửa / xóa trực tiếp firewalld)")));
             if (hasUfw && hasFwd) cmb.Items.Add(new NativeBackendItem("ufw+firewalld", Utils.T("Sync with BOTH UFW & firewalld", "Đồng bộ cả UFW & firewalld")));
@@ -503,9 +507,11 @@ namespace LinuxFWController
             bool isBlock = string.Equals(cmbAction.SelectedItem?.ToString(), "Block", StringComparison.OrdinalIgnoreCase);
 
             if (isGlobal) txtTarget.Text = "*";
+            cmbSubjectKind.Enabled = !NativeOnlyMode;
+            if (NativeOnlyMode && !isGlobal) cmbSubjectKind.SelectedIndex = 0;
             txtTarget.Enabled = !isGlobal && !chkKernelBlocklist.Checked;
 
-            chkKernelBlocklist.Enabled = isBlock && isGlobal;
+            chkKernelBlocklist.Enabled = !NativeOnlyMode && isBlock && isGlobal;
             if (!chkKernelBlocklist.Enabled && chkKernelBlocklist.Checked)
                 chkKernelBlocklist.Checked = false;
 

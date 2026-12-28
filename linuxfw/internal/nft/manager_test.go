@@ -80,4 +80,15 @@ func TestBuildRulesetIncludesDockerPreroutingAndForward(t *testing.T) {
 	if !strings.Contains(rs3, "ip saddr { 172.17.0.5 } drop comment \"Docker Block Internet\"") || !strings.Contains(rs3, "ip saddr { 172.18.0.0/16 } drop comment \"Docker BlockAll Out\"") {
 		t.Fatalf("expected Docker container forward rules, got:\n%s", rs3)
 	}
+
+	// Port-specific LanIpRule Block must emit in pre_filter before Docker/Global Allow
+	cfg.LanRules = append(cfg.LanRules, model.LanIpRule{
+		ID: "lan-port-block", Enabled: true, Address: "203.0.113.9", Protocol: "tcp", InboundAction: "Block", InboundPorts: "3000",
+	})
+	rs4 := BuildRuleset(cfg, 100)
+	blockIdx := strings.Index(rs4, "ip saddr { 203.0.113.9 } tcp dport { 3000 } drop comment \"LAN / Port Block\"")
+	allowIdx := strings.Index(rs4, "tcp dport { 3000 } ct mark set 0x100")
+	if blockIdx < 0 || allowIdx < 0 || blockIdx > allowIdx {
+		t.Fatalf("expected port-specific LAN block before Global Allow in pre_filter, got:\n%s", rs4)
+	}
 }

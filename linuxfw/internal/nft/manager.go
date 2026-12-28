@@ -302,14 +302,39 @@ func emitRateLimitPreRules(b *strings.Builder, rules []model.GranularRule) {
 func emitLanPreDrops(b *strings.Builder, cfg model.ServerConfig, nowUtc time.Time) {
 	var addrs []string
 	for _, lr := range cfg.LanRules {
-		if !lr.Enabled || !strings.EqualFold(lr.InboundAction, "Block") || strings.TrimSpace(lr.InboundPorts) != "" {
+		if !lr.Enabled || !strings.EqualFold(lr.InboundAction, "Block") {
 			continue
 		}
 		if lr.ExpiresAtUtc != nil && nowUtc.After(*lr.ExpiresAtUtc) {
 			continue
 		}
-		if !isWildcardAddr(lr.Address) {
+		if isWildcardAddr(lr.Address) {
+			continue
+		}
+		if strings.TrimSpace(lr.InboundPorts) == "" {
 			addrs = append(addrs, lr.Address)
+			continue
+		}
+		ports := parseValidPorts(lr.InboundPorts)
+		if len(ports) == 0 {
+			continue
+		}
+		portSet := strings.Join(ports, ", ")
+		protos := []string{"tcp"}
+		switch strings.ToLower(strings.TrimSpace(lr.Protocol)) {
+		case "udp":
+			protos = []string{"udp"}
+		case "tcpudp", "any", "*", "":
+			protos = []string{"tcp", "udp"}
+		}
+		v4, v6 := splitV4V6Addrs(lr.Address)
+		for _, pr := range protos {
+			if len(v4) > 0 {
+				b.WriteString(fmt.Sprintf("    ip saddr { %s } %s dport { %s } drop comment \"LAN / Port Block\"\n", strings.Join(v4, ", "), pr, portSet))
+			}
+			if len(v6) > 0 {
+				b.WriteString(fmt.Sprintf("    ip6 saddr { %s } %s dport { %s } drop comment \"LAN / Port Block\"\n", strings.Join(v6, ", "), pr, portSet))
+			}
 		}
 	}
 	if len(addrs) > 0 {

@@ -16,7 +16,7 @@ namespace LinuxFWController
 
         private readonly AppConfig Config;
         private readonly ComboBox cmbLang, cmbTheme, cmbExit;
-        private readonly CheckBox chkNotifyOut, chkNotifyIn, chkSuppressFullscreen, chkAutoBackup, chkChangePass;
+        private readonly CheckBox chkNotifyOut, chkNotifyIn, chkSuppressFullscreen, chkAutoBackup, chkAutoConnect, chkChangePass;
         private readonly TextBox txtPass1, txtPass2;
 
         public bool BackupRestored { get; private set; }
@@ -31,7 +31,7 @@ namespace LinuxFWController
             this.MaximizeBox = false;
             this.MinimizeBox = false;
             this.StartPosition = FormStartPosition.CenterParent;
-            this.ClientSize = new Size(460, 452);
+            this.ClientSize = new Size(460, 478);
 
             int y = 16;
             Controls.Add(new Label { Text = Utils.T("Language:", "Ngôn ngữ:"), Location = new Point(14, y + 3), AutoSize = true });
@@ -60,7 +60,8 @@ namespace LinuxFWController
             chkNotifyOut = new CheckBox { Text = Utils.T("Popup alert on blocked Outbound app/conn", "Hiện popup khi chặn app chiều Ra (OUT)"), Location = new Point(14, y), AutoSize = true, Checked = cfg.NotifyOnBlockedOutbound }; y += 26;
             chkNotifyIn = new CheckBox { Text = Utils.T("Popup alert on blocked Inbound conn", "Hiện popup khi chặn kết nối chiều Vào (IN)"), Location = new Point(14, y), AutoSize = true, Checked = cfg.NotifyOnBlockedInbound }; y += 26;
             chkSuppressFullscreen = new CheckBox { Text = Utils.T("Suppress popups when fullscreen / gaming", "Hoãn popup khi đang Toàn màn hình / Gaming"), Location = new Point(14, y), AutoSize = true, Checked = cfg.SuppressPopupsInFullscreen }; y += 26;
-            chkAutoBackup = new CheckBox { Text = Utils.T("Auto-backup Portable Data before changes", "Tự sao lưu Data trước thay đổi lớn"), Location = new Point(14, y), AutoSize = true, Checked = cfg.AutoBackupOnChange }; y += 34;
+            chkAutoBackup = new CheckBox { Text = Utils.T("Auto-backup Portable Data before changes", "Tự sao lưu Data trước thay đổi lớn"), Location = new Point(14, y), AutoSize = true, Checked = cfg.AutoBackupOnChange }; y += 26;
+            chkAutoConnect = new CheckBox { Text = Utils.T("Auto-connect to active server on startup", "Tự động kết nối máy chủ gần nhất khi mở app"), Location = new Point(14, y), AutoSize = true, Checked = cfg.AutoConnectLastHostOnStartup }; y += 34;
 
             var grpPass = new GroupBox { Text = Utils.T("App Password Protection", "Khóa bảo vệ bằng Mật khẩu"), Location = new Point(14, y), Size = new Size(428, 108) };
             chkChangePass = new CheckBox { Text = Utils.T("Set / Change Password (empty = remove lock)", "Đặt / Đổi mật khẩu (để trống = xóa khóa)"), Location = new Point(12, 20), AutoSize = true };
@@ -82,7 +83,7 @@ namespace LinuxFWController
             btnOk.Click += (_, _) => Save();
             var btnCancel = new Button { Text = Utils.T("Cancel", "Hủy"), DialogResult = DialogResult.Cancel, Location = new Point(352, y), Size = new Size(90, 30) };
             this.CancelButton = btnCancel;
-            Controls.AddRange(new Control[] { cmbLang, cmbTheme, cmbExit, chkNotifyOut, chkNotifyIn, chkSuppressFullscreen, chkAutoBackup, grpPass, btnBackup, btnRestore, btnOk, btnCancel });
+            Controls.AddRange(new Control[] { cmbLang, cmbTheme, cmbExit, chkNotifyOut, chkNotifyIn, chkSuppressFullscreen, chkAutoBackup, chkAutoConnect, grpPass, btnBackup, btnRestore, btnOk, btnCancel });
             Utils.ApplyTheme(this, cfg);
         }
 
@@ -106,6 +107,7 @@ namespace LinuxFWController
             Config.ExitBehavior = cmbExit.SelectedIndex == 0 ? ExitRestoreBehavior.RestoreOriginalOnExit : (cmbExit.SelectedIndex == 1 ? ExitRestoreBehavior.AskOnExit : ExitRestoreBehavior.KeepChanges);
             Config.NotifyOnBlockedOutbound = chkNotifyOut.Checked; Config.NotifyOnBlockedInbound = chkNotifyIn.Checked;
             Config.SuppressPopupsInFullscreen = chkSuppressFullscreen.Checked; Config.AutoBackupOnChange = chkAutoBackup.Checked;
+            Config.AutoConnectLastHostOnStartup = chkAutoConnect.Checked;
             AppConfigStore.Save(Config);
             DialogResult = DialogResult.OK; Close();
         }
