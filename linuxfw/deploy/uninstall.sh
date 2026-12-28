@@ -8,9 +8,8 @@ fi
 
 systemctl stop linuxfw 2>/dev/null || true
 systemctl disable linuxfw 2>/dev/null || true
-/usr/local/bin/linuxfw restore-native 2>/dev/null || true
 rm -f /etc/systemd/system/linuxfw.service
 systemctl daemon-reload 2>/dev/null || true
 nft delete table inet linuxfw 2>/dev/null || true
-rm -f /usr/local/bin/linuxfw /run/linuxfw.sock
-echo "linuxfw removed and prior ufw/firewalld restored cleanly."
+rm -f /usr/local/bin/linuxfw /run/linuxfw.sock /etc/linuxfw/native_firewall.json
+echo "linuxfw removed cleanly (UFW/firewalld left untouched)."

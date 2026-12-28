@@ -157,3 +157,72 @@ func TestGranularRuleDisabledAndTcpUdp(t *testing.T) {
 		t.Fatalf("expected RAW protocol blocked when EnableRawSocketBlock=true")
 	}
 }
+
+func TestAutoBanSafetyAndTimezoneScheduleAndRateLimit(t *testing.T) {
+	cfg := DefaultConfig(22)
+	cfg.AutoBan.Enabled = true
+	cfg.AutoBan.WhitelistIps = "203.0.113.50, 198.51.100.0/24"
+
+	if ShouldAutoBanIp(cfg, "127.0.0.1") || ShouldAutoBanIp(cfg, "192.168.1.25") || ShouldAutoBanIp(cfg, "10.0.0.5") {
+		t.Fatalf("expected loopback and LAN protected from auto-ban when AllowBanLan=false")
+	}
+	if ShouldAutoBanIp(cfg, "203.0.113.50") || ShouldAutoBanIp(cfg, "198.51.100.77") {
+		t.Fatalf("expected whitelisted IP/CIDR protected from auto-ban")
+	}
+	if !ShouldAutoBanIp(cfg, "8.8.4.4") {
+		t.Fatalf("expected non-whitelisted public IP to be eligible for auto-ban")
+	}
+	cfg.AutoBan.AllowBanLan = true
+	if !ShouldAutoBanIp(cfg, "192.168.1.25") {
+		t.Fatalf("expected LAN IP eligible when AllowBanLan=true")
+	}
+
+	// Schedule with UtcOffsetMinutes=+420 (UTC+7): 08:00-10:00 UTC+7 = 01:00-03:00 UTC
+	offset := 420
+	sr := model.ScheduleRule{
+		ID:               "tz-1",
+		Enabled:          true,
+		Kind:             "RecurringDays",
+		StartSeconds:     8 * 3600,
+		EndSeconds:       10 * 3600,
+		DaysMask:         1 << uint(time.Monday),
+		UtcOffsetMinutes: &offset,
+	}
+	mon0830Utc7 := time.Date(2026, 12, 28, 1, 30, 0, 0, time.UTC) // Monday 08:30 UTC+7
+	if !IsScheduleActiveAt(sr, mon0830Utc7) {
+		t.Fatalf("expected Monday 01:30 UTC (08:30 UTC+7) active")
+	}
+	mon1200Utc7 := time.Date(2026, 12, 28, 5, 0, 0, 0, time.UTC) // Monday 12:00 UTC+7
+	if IsScheduleActiveAt(sr, mon1200Utc7) {
+		t.Fatalf("expected Monday 05:00 UTC (12:00 UTC+7) inactive")
+	}
+
+	// Per-App RateLimiter test
+	rl := NewRateLimiter()
+	cfg.AppExceptions = append(cfg.AppExceptions, model.AppException{
+		ID:          "app-rl",
+		SubjectKind: model.SubjectExe,
+		Target:      "/usr/bin/app",
+		PolicyKind:  model.PolicyRuleList,
+		Rules: []model.GranularRule{
+			{ID: "gr-rl", Action: model.ActionAllow, Direction: model.DirOut, Protocol: "tcp", RemotePorts: "443", RateLimit: "2/10s"},
+		},
+	})
+	pkt := model.PacketContext{Direction: model.DirOut, Protocol: "TCP", RemoteIP: "1.1.1.1", RemotePort: 443, ExePath: "/usr/bin/app"}
+	baseRes := Evaluate(cfg, pkt, mon0830Utc7)
+	if !rl.Enforce(cfg, pkt, baseRes, mon0830Utc7).Allow || !rl.Enforce(cfg, pkt, baseRes, mon0830Utc7.Add(time.Second)).Allow {
+		t.Fatalf("expected first 2 hits under 2/10s rate limit allowed")
+	}
+	if rl.Enforce(cfg, pkt, baseRes, mon0830Utc7.Add(2*time.Second)).Allow {
+		t.Fatalf("expected 3rd hit within 10s rate limit dropped")
+	}
+
+	// DockerDefaultOutbound=BlockInternet
+	cfg.DockerDefaultOutbound = "BlockInternet"
+	if Evaluate(cfg, model.PacketContext{Direction: model.DirOut, IsForwarded: true, Protocol: "TCP", RemoteIP: "8.8.8.8", RemotePort: 443}, mon0830Utc7).Allow {
+		t.Fatalf("expected unconfigured Docker container Internet outbound blocked when DockerDefaultOutbound=BlockInternet")
+	}
+	if !Evaluate(cfg, model.PacketContext{Direction: model.DirOut, IsForwarded: true, Protocol: "TCP", RemoteIP: "192.168.10.5", RemotePort: 5432}, mon0830Utc7).Allow {
+		t.Fatalf("expected Docker container LAN outbound allowed when DockerDefaultOutbound=BlockInternet")
+	}
+}

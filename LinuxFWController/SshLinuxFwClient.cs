@@ -505,11 +505,10 @@ namespace LinuxFWController
             const string cmd =
                 "systemctl stop linuxfw 2>/dev/null || true; " +
                 "systemctl disable linuxfw 2>/dev/null || true; " +
-                "/usr/local/bin/linuxfw restore-native 2>/dev/null || true; " +
                 "rm -f /etc/systemd/system/linuxfw.service; " +
                 "systemctl daemon-reload 2>/dev/null || true; " +
                 "nft delete table inet linuxfw 2>/dev/null || true; " +
-                "rm -f /usr/local/bin/linuxfw /run/linuxfw.sock";
+                "rm -f /usr/local/bin/linuxfw /run/linuxfw.sock /etc/linuxfw/native_firewall.json";
             var r = await RunCommandAsync(cmd, asRoot: true, timeoutSec: 30).ConfigureAwait(false);
             if (!r.Success && !string.IsNullOrWhiteSpace(r.StdErr))
                 throw new InvalidOperationException(r.StdErr);

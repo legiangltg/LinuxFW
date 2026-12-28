@@ -249,6 +249,11 @@ func runDaemon(cfgPath, logPath, sockPath string) error {
 	if err := nft.Apply(cfg, QueueNum); err != nil {
 		return err
 	}
+	eng, err := nfq.Open(QueueNum)
+	if err != nil {
+		_ = nft.Remove()
+		return err
+	}
 	if cfg.Mode != model.ModeDisabled {
 		prevCnt := len(cfg.AppExceptions) + len(cfg.LanRules)
 		compat.TakeOver(compat.DefaultStatePath, &cfg, false)
@@ -256,20 +261,21 @@ func runDaemon(cfgPath, logPath, sockPath string) error {
 			_ = rules.SaveConfigAtomic(cfgPath, cfg)
 		}
 	}
-
-	eng, err := nfq.Open(QueueNum)
-	if err != nil {
-		_ = nft.Remove()
-		compat.RestoreNative(compat.DefaultStatePath)
-		return err
-	}
 	defer func() {
 		eng.Close()
-		_ = nft.Remove()
-		compat.RestoreNative(compat.DefaultStatePath)
+		// Keep nft protection intact across daemon restart/reload cycles;
+		// restore native firewall only when explicitly switched to Disabled.
+		cfgMu.RLock()
+		isDisabled := cfg.Mode == model.ModeDisabled
+		cfgMu.RUnlock()
+		if isDisabled {
+			_ = nft.Remove()
+			compat.RestoreNative(compat.DefaultStatePath)
+		}
 	}()
 
 	resolver := proc.NewResolver()
+	rateLimiter := rules.NewRateLimiter()
 	stopCh := make(chan struct{})
 	var applyMu sync.Mutex
 	learnSaveCh := make(chan struct{}, 1)
@@ -399,6 +405,9 @@ func runDaemon(cfgPath, logPath, sockPath string) error {
 				if removed {
 					cfg.LanRules = keptLan
 					cfg.AppExceptions = keptApps
+				}
+				dockerChanged := refreshDockerRuleIps(&cfg)
+				if removed || dockerChanged {
 					cfgMu.Unlock()
 					_ = applyLatestConfig()
 				} else {
@@ -470,9 +479,10 @@ func runDaemon(cfgPath, logPath, sockPath string) error {
 		curCfg := cfg
 		cfgMu.RUnlock()
 
-		// Apply active schedule rules into temporary view if any enabled
+		// Apply active schedule rules and rate-limit enforcement
 		nowUtc := time.Now().UTC()
 		res := rules.Evaluate(curCfg, pktCtx, nowUtc)
+		res = rateLimiter.Enforce(curCfg, pktCtx, res, nowUtc)
 
 		if curCfg.Mode == model.ModeLearning && pm.ExePath != "" {
 			cfgMu.Lock()
@@ -486,13 +496,23 @@ func runDaemon(cfgPath, logPath, sockPath string) error {
 					}
 				}
 				if !exists {
-					cfg.AppExceptions = append(cfg.AppExceptions, model.AppException{
+					learnedEx := model.AppException{
 						ID:          fmt.Sprintf("learn-%d", time.Now().UnixNano()),
 						SubjectKind: model.SubjectExe,
 						Target:      pm.ExePath,
-						PolicyKind:  model.PolicyUnrestrictedPorts,
-						Comment:     "Auto-Learned",
-					})
+						Comment:     "[Auto-Learned] Review before switching to Normal",
+					}
+					if evt.Direction == model.DirOut {
+						learnedEx.PolicyKind = model.PolicyOutboundOnly
+					} else {
+						learnedEx.PolicyKind = model.PolicyOnlyPorts
+						if strings.EqualFold(evt.Protocol, "UDP") {
+							learnedEx.InUdpPorts = strconv.Itoa(lPort)
+						} else {
+							learnedEx.InTcpPorts = strconv.Itoa(lPort)
+						}
+					}
+					cfg.AppExceptions = append(cfg.AppExceptions, learnedEx)
 					select {
 					case learnSaveCh <- struct{}{}:
 					default:
@@ -535,10 +555,9 @@ func runDaemon(cfgPath, logPath, sockPath string) error {
 				notifier.SendAsync(curCfg.Webhook, "hash:"+pm.ExePath, "Binary Hash Mismatch", fmt.Sprintf("%s tried connecting to %s:%d", pm.ExePath, rIP, rPort))
 			}
 
-			// Brute-force Auto-Ban tracker
+			// Brute-force Auto-Ban tracker (protects loopback, LAN, and admin whitelisted IPs)
 			if curCfg.AutoBan.Enabled && evt.Direction == model.DirIn && rIP != "" {
-				parsedIp := net.ParseIP(rIP)
-				if parsedIp != nil && !parsedIp.IsLoopback() {
+				if rules.ShouldAutoBanIp(curCfg, rIP) {
 					win := time.Duration(curCfg.AutoBan.WindowSec) * time.Second
 					if win <= 0 {
 						win = 60 * time.Second
@@ -619,6 +638,54 @@ func runDaemon(cfgPath, logPath, sockPath string) error {
 
 		return res.Allow
 	})
+}
+
+func refreshDockerRuleIps(cfg *model.ServerConfig) bool {
+	if len(cfg.DockerRules) == 0 {
+		return false
+	}
+	hasContainerRule := false
+	for _, dr := range cfg.DockerRules {
+		if dr.Enabled && dr.ContainerName != "" && !strings.HasPrefix(dr.ContainerName, "bridge:") && !strings.Contains(dr.Address, "/") {
+			hasContainerRule = true
+			break
+		}
+	}
+	if !hasContainerRule {
+		return false
+	}
+	if _, err := exec.LookPath("docker"); err != nil {
+		return false
+	}
+	raw, err := exec.Command("sh", "-c", "ids=$(docker ps -q 2>/dev/null); [ -n \"$ids\" ] && docker inspect --format '{{.Name}}|{{range $k,$v := .NetworkSettings.Networks}}{{if $v.IPAddress}}{{$v.IPAddress}},{{end}}{{end}}' $ids 2>/dev/null || true").Output()
+	if err != nil || len(raw) == 0 {
+		return false
+	}
+	byName := make(map[string]string)
+	for _, line := range strings.Split(string(raw), "\n") {
+		line = strings.TrimSpace(line)
+		parts := strings.SplitN(line, "|", 2)
+		if len(parts) != 2 {
+			continue
+		}
+		name := strings.TrimPrefix(strings.TrimSpace(parts[0]), "/")
+		ips := strings.Trim(strings.TrimSpace(parts[1]), ",")
+		if name != "" && ips != "" {
+			byName[strings.ToLower(name)] = ips
+		}
+	}
+	changed := false
+	for i := range cfg.DockerRules {
+		dr := &cfg.DockerRules[i]
+		if !dr.Enabled || dr.ContainerName == "" || strings.HasPrefix(dr.ContainerName, "bridge:") || strings.Contains(dr.Address, "/") {
+			continue
+		}
+		if curIps, ok := byName[strings.ToLower(dr.ContainerName)]; ok && curIps != dr.Address {
+			dr.Address = curIps
+			changed = true
+		}
+	}
+	return changed
 }
 
 func syncModeHandover(cfgPath string, cfg *model.ServerConfig) error {

@@ -174,13 +174,17 @@ func IsScheduleActiveAt(sr model.ScheduleRule, localNow time.Time) bool {
 		u := localNow.UTC()
 		return !u.Before(*sr.StartTimeUtc) && !u.After(*sr.EndTimeUtc)
 	}
-	sec := localNow.Hour()*3600 + localNow.Minute()*60 + localNow.Second()
+	evalNow := localNow
+	if sr.UtcOffsetMinutes != nil {
+		evalNow = localNow.UTC().Add(time.Duration(*sr.UtcOffsetMinutes) * time.Minute)
+	}
+	sec := evalNow.Hour()*3600 + evalNow.Minute()*60 + evalNow.Second()
 	if sr.StartSeconds <= sr.EndSeconds {
-		bit := 1 << uint(localNow.Weekday())
+		bit := 1 << uint(evalNow.Weekday())
 		return (sr.DaysMask&bit) != 0 && sec >= sr.StartSeconds && sec <= sr.EndSeconds
 	}
-	todayBit := 1 << uint(localNow.Weekday())
-	yestDay := (int(localNow.Weekday()) + 6) % 7
+	todayBit := 1 << uint(evalNow.Weekday())
+	yestDay := (int(evalNow.Weekday()) + 6) % 7
 	yestBit := 1 << uint(yestDay)
 	if (sr.DaysMask&todayBit) != 0 && sec >= sr.StartSeconds {
 		return true

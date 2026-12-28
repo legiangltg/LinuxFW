@@ -91,4 +91,11 @@ func TestBuildRulesetIncludesDockerPreroutingAndForward(t *testing.T) {
 	if blockIdx < 0 || allowIdx < 0 || blockIdx > allowIdx {
 		t.Fatalf("expected port-specific LAN block before Global Allow in pre_filter, got:\n%s", rs4)
 	}
+
+	// DockerDefaultOutbound=BlockInternet emits default docker*/br-* internet drop
+	cfg.DockerDefaultOutbound = "BlockInternet"
+	rs5 := BuildRuleset(cfg, 100)
+	if !strings.Contains(rs5, "Docker Default Block Internet") {
+		t.Fatalf("expected Docker Default Block Internet rules in forward chain, got:\n%s", rs5)
+	}
 }

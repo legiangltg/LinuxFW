@@ -1269,7 +1269,7 @@ namespace LinuxFWController
             return sb.ToString();
         }
 
-        private static string EscapeShArg(string s) => "'" + (s ?? "").Replace("'", "'\\''") + "'";
+        internal static string EscapeShArg(string s) => "'" + (s ?? "").Replace("'", "'\\''") + "'";
 
         private static bool IsAnyUfwAddress(string? addr)
         {

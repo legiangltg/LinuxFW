@@ -114,6 +114,7 @@ namespace LinuxFWController
         [JsonPropertyName("startSeconds")] public int StartSeconds { get; set; } = 8 * 3600;
         [JsonPropertyName("endSeconds")] public int EndSeconds { get; set; } = 18 * 3600;
         [JsonPropertyName("daysMask")] public int DaysMask { get; set; } = 0x7F;
+        [JsonPropertyName("utcOffsetMinutes")] public int? UtcOffsetMinutes { get; set; }
     }
 
     public sealed class DaemonBlocklistConfig
@@ -131,6 +132,8 @@ namespace LinuxFWController
         [JsonPropertyName("threshold")] public int Threshold { get; set; } = 15;
         [JsonPropertyName("windowSec")] public int WindowSec { get; set; } = 60;
         [JsonPropertyName("durationMins")] public int DurationMins { get; set; } = 30;
+        [JsonPropertyName("allowBanLan")] public bool AllowBanLan { get; set; }
+        [JsonPropertyName("whitelistIps")] public string? WhitelistIps { get; set; }
     }
 
     public sealed class WebhookConfig
@@ -207,6 +210,7 @@ namespace LinuxFWController
         [JsonPropertyName("enablePortScanProtect")] public bool EnablePortScanProtect { get; set; } = true;
         [JsonPropertyName("enableRawSocketBlock")] public bool EnableRawSocketBlock { get; set; }
         [JsonPropertyName("icmpPingMode")] public string IcmpPingMode { get; set; } = "AllowAll"; // AllowAll | BlockInternet | BlockAll
+        [JsonPropertyName("dockerDefaultOutbound")] public string? DockerDefaultOutbound { get; set; } // ""/AllowAll | BlockInternet | BlockAll
         [JsonPropertyName("blockedInterfaces")] public List<string>? BlockedInterfaces { get; set; }
         [JsonPropertyName("blocklists")] public DaemonBlocklistConfig Blocklists { get; set; } = new();
         [JsonPropertyName("autoBan")] public AutoBanConfig AutoBan { get; set; } = new();
@@ -257,7 +261,11 @@ namespace LinuxFWController
             }
             if (apps) dst.AppExceptions = Utils.DeepClone(src.AppExceptions);
             if (lan) dst.LanRules = Utils.DeepClone(src.LanRules);
-            if (docker) dst.DockerRules = Utils.DeepClone(src.DockerRules);
+            if (docker)
+            {
+                dst.DockerRules = Utils.DeepClone(src.DockerRules);
+                dst.DockerDefaultOutbound = src.DockerDefaultOutbound;
+            }
             if (blocklists) dst.Blocklists = Utils.DeepClone(src.Blocklists);
             if (schedules) dst.Schedules = Utils.DeepClone(src.Schedules);
             if (security)

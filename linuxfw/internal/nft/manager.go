@@ -113,6 +113,9 @@ func BuildRuleset(cfg model.ServerConfig, queueNum uint16) string {
 		emitDockerForwardRules(&b, cfg.DockerRules)
 	}
 	b.WriteString("    ct status dnat ct mark 0x100 accept comment \"Docker Host-Port Allow\"\n")
+	if cfg.Mode != model.ModeBlockAll && cfg.Mode != model.ModeLanOnly {
+		emitDockerDefaultForwardRules(&b, cfg.DockerDefaultOutbound)
+	}
 
 	if cfg.EnablePortScanProtect {
 		b.WriteString("    ct state invalid drop comment \"Port Scan / Invalid\"\n")
@@ -476,6 +479,21 @@ func emitDockerForwardRules(b *strings.Builder, dockerRules []model.DockerContai
 			if len(v6) > 0 {
 				b.WriteString(fmt.Sprintf("    ip6 saddr { %s } accept comment \"Docker Allow6 Out\"\n", strings.Join(v6, ", ")))
 			}
+		}
+	}
+}
+
+func emitDockerDefaultForwardRules(b *strings.Builder, defPolicy string) {
+	switch defPolicy {
+	case "BlockAll":
+		b.WriteString("    iifname \"docker*\" drop comment \"Docker Default BlockAll\"\n")
+		b.WriteString("    iifname \"br-*\" drop comment \"Docker Default BlockAll\"\n")
+	case "BlockInternet":
+		for _, pfx := range []string{"docker*", "br-*"} {
+			b.WriteString(fmt.Sprintf("    iifname \"%s\" ip daddr { 10.0.0.0/8, 172.16.0.0/12, 192.168.0.0/16 } accept comment \"Docker Default Allow LAN\"\n", pfx))
+			b.WriteString(fmt.Sprintf("    iifname \"%s\" ip daddr != { 10.0.0.0/8, 172.16.0.0/12, 192.168.0.0/16 } drop comment \"Docker Default Block Internet\"\n", pfx))
+			b.WriteString(fmt.Sprintf("    iifname \"%s\" ip6 daddr { fe80::/10, fc00::/7 } accept comment \"Docker Default Allow LAN6\"\n", pfx))
+			b.WriteString(fmt.Sprintf("    iifname \"%s\" ip6 daddr != { fe80::/10, fc00::/7 } drop comment \"Docker Default Block Internet6\"\n", pfx))
 		}
 	}
 }

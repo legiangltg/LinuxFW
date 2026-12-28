@@ -67,9 +67,11 @@ namespace LinuxFWController
             dtpOnceE = new DateTimePicker { Format = DateTimePickerFormat.Custom, CustomFormat = "yyyy-MM-dd HH:mm", Location = new Point(328, y), Width = 176, Value = Result.EndTimeUtc?.ToLocalTime() ?? DateTime.Now.AddHours(2) };
             y += 32;
 
-            Controls.Add(new Label { Text = "Hours:", Location = new Point(14, y + 3), AutoSize = true });
+            Controls.Add(new Label { Text = Utils.T("Hours (your TZ):", "Khung giờ (giờ máy bạn):"), Location = new Point(14, y + 3), AutoSize = true });
             dtpRecS = new DateTimePicker { Format = DateTimePickerFormat.Time, ShowUpDown = true, Location = new Point(145, y), Width = 110, Value = DateTime.Today.AddSeconds(Result.StartSeconds) };
             dtpRecE = new DateTimePicker { Format = DateTimePickerFormat.Time, ShowUpDown = true, Location = new Point(268, y), Width = 110, Value = DateTime.Today.AddSeconds(Result.EndSeconds) };
+            var tz = TimeZoneInfo.Local.GetUtcOffset(DateTime.Now);
+            Controls.Add(new Label { Text = $"UTC{(tz >= TimeSpan.Zero ? "+" : "-")}{tz:hh\\:mm}", Location = new Point(386, y + 4), AutoSize = true });
             y += 34;
 
             string[] dn = { "CN", "T2", "T3", "T4", "T5", "T6", "T7" };
@@ -134,6 +136,7 @@ namespace LinuxFWController
             Result.EndSeconds = (int)dtpRecE.Value.TimeOfDay.TotalSeconds;
             int mask = 0; for (int d = 0; d < 7; ++d) if (chkDays[d].Checked) mask |= (1 << d);
             Result.DaysMask = mask;
+            Result.UtcOffsetMinutes = (int)Math.Round(TimeZoneInfo.Local.GetUtcOffset(DateTime.Now).TotalMinutes);
             Result.OutsideBehavior = cmbOutside.SelectedItem?.ToString() ?? "Revert";
             DialogResult = DialogResult.OK; Close();
         }

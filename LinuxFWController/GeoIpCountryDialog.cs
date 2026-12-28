@@ -29,6 +29,7 @@ namespace LinuxFWController
         };
 
         private readonly AppConfig Config;
+        private readonly bool IsNativeMode;
         private readonly CheckedListBox chkCountries;
         private readonly TextBox txtFilter, txtCustomCodes, txtPorts;
         private readonly ComboBox cmbAction, cmbProto;
@@ -39,9 +40,10 @@ namespace LinuxFWController
 
         public List<LanIpRule> CreatedRules { get; } = new();
 
-        public GeoIpCountryDialog(AppConfig cfg)
+        public GeoIpCountryDialog(AppConfig cfg, bool isNativeMode = false)
         {
             Config = cfg;
+            IsNativeMode = isNativeMode;
             this.Text = Utils.T("GeoIP Country Blocklist / Allowlist - LinuxFW", "Chặn / Mở theo Quốc gia (GeoIP) - LinuxFW");
             this.Icon = AppIcons.ShieldBlue;
             this.FormBorderStyle = FormBorderStyle.FixedDialog;
@@ -179,6 +181,20 @@ namespace LinuxFWController
                 {
                     MessageBox.Show(this, Utils.T("No valid CIDR entries were downloaded.", "Không tải được dải CIDR hợp lệ nào."), "LinuxFW Controller", MessageBoxButtons.OK, MessageBoxIcon.Warning);
                     return;
+                }
+                if (IsNativeMode)
+                {
+                    int totalCidrs = 0;
+                    foreach (var r in CreatedRules)
+                        totalCidrs += r.Address.Split(new[] { ',' }, StringSplitOptions.RemoveEmptyEntries).Length;
+                    if (totalCidrs > 40 && MessageBox.Show(this,
+                        Utils.T($"Native UFW / firewalld mode is active without linuxfw.\nApplying {totalCidrs:N0} GeoIP CIDRs individually over UFW/firewalld CLI may be very slow or time out (install linuxfw to use fast kernel nftables sets).\n\nContinue applying anyway?",
+                                $"Máy chủ đang chạy chế độ Native UFW / firewalld (chưa cài linuxfw).\nĐẩy {totalCidrs:N0} dải CIDR GeoIP từng dòng qua lệnh UFW/firewalld có thể rất chậm hoặc quá hạn timeout (khuyến nghị cài linuxfw để dùng nftables set).\n\nVẫn tiếp tục áp dụng?"),
+                        "LinuxFW Controller", MessageBoxButtons.YesNo, MessageBoxIcon.Warning, MessageBoxDefaultButton.Button2) != DialogResult.Yes)
+                    {
+                        CreatedRules.Clear();
+                        return;
+                    }
                 }
                 DialogResult = DialogResult.OK;
                 Close();

@@ -6,6 +6,7 @@ import (
 	"path"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"linuxfw/internal/model"
@@ -409,7 +410,17 @@ func Evaluate(cfg model.ServerConfig, ctx model.PacketContext, nowUtc time.Time)
 	}
 
 	if ctx.IsForwarded && ctx.Direction == model.DirOut && cfg.Mode != model.ModeBlockAll && cfg.Mode != model.ModeLanOnly {
-		return model.VerdictResult{Allow: true, Weight: WeightModeDefault, ReasonLabel: "Docker / Forward Outbound"}
+		switch cfg.DockerDefaultOutbound {
+		case "BlockAll":
+			return model.VerdictResult{Allow: false, Weight: WeightModeDefault, ReasonLabel: "Docker Default Policy: BlockAll"}
+		case "BlockInternet":
+			if ClassifyNetwork(ctx.RemoteIP) == "Internet" {
+				return model.VerdictResult{Allow: false, Weight: WeightModeDefault, ReasonLabel: "Docker Default Policy: Block Internet"}
+			}
+			return model.VerdictResult{Allow: true, Weight: WeightModeDefault, ReasonLabel: "Docker Default Policy: LAN Permit"}
+		default:
+			return model.VerdictResult{Allow: true, Weight: WeightModeDefault, ReasonLabel: "Docker / Forward Outbound"}
+		}
 	}
 
 	if cfg.Mode == model.ModeLearning {
@@ -580,4 +591,128 @@ func MatchesPortList(port int, spec string) bool {
 		}
 	}
 	return false
+}
+
+// ShouldAutoBanIp ensures loopback, protected LAN/private subnets (unless explicitly allowed),
+// and admin-whitelisted IPs/CIDRs are never auto-banned.
+func ShouldAutoBanIp(cfg model.ServerConfig, ipStr string) bool {
+	ip := net.ParseIP(strings.TrimSpace(ipStr))
+	if ip == nil || ip.IsLoopback() || ip.IsUnspecified() {
+		return false
+	}
+	if !cfg.AutoBan.AllowBanLan && ClassifyNetwork(ipStr) != "Internet" {
+		return false
+	}
+	if strings.TrimSpace(cfg.AutoBan.WhitelistIps) != "" && MatchesAddressList(ipStr, cfg.AutoBan.WhitelistIps) {
+		return false
+	}
+	return true
+}
+
+// RateLimiter enforces GranularRule.RateLimit (e.g. "6/30s", "10/minute") in userspace
+// for both Global outbound/host rules and per-App granular allow rules.
+type RateLimiter struct {
+	mu      sync.Mutex
+	windows map[string][]time.Time
+}
+
+func NewRateLimiter() *RateLimiter {
+	return &RateLimiter{windows: make(map[string][]time.Time)}
+}
+
+func ParseRateLimitSpec(spec string) (limit int, window time.Duration, ok bool) {
+	s := strings.ToLower(strings.TrimSpace(spec))
+	if s == "" {
+		return 0, 0, false
+	}
+	if s == "limit" || s == "ufw" {
+		return 6, 30 * time.Second, true
+	}
+	parts := strings.SplitN(s, "/", 2)
+	if len(parts) != 2 {
+		if n, err := strconv.Atoi(s); err == nil && n > 0 {
+			return n, time.Minute, true
+		}
+		return 0, 0, false
+	}
+	cnt, err := strconv.Atoi(strings.TrimSpace(parts[0]))
+	if err != nil || cnt <= 0 {
+		return 0, 0, false
+	}
+	u := strings.TrimSpace(parts[1])
+	switch {
+	case u == "s" || u == "sec" || u == "second" || u == "seconds" || u == "1s":
+		return cnt, time.Second, true
+	case u == "m" || u == "min" || u == "minute" || u == "minutes" || u == "60s":
+		return cnt, time.Minute, true
+	case u == "h" || u == "hr" || u == "hour" || u == "hours":
+		return cnt, time.Hour, true
+	case strings.HasSuffix(u, "s"):
+		if secs, err := strconv.Atoi(strings.TrimSuffix(u, "s")); err == nil && secs > 0 {
+			return cnt, time.Duration(secs) * time.Second, true
+		}
+	case strings.HasSuffix(u, "m"):
+		if mins, err := strconv.Atoi(strings.TrimSuffix(u, "m")); err == nil && mins > 0 {
+			return cnt, time.Duration(mins) * time.Minute, true
+		}
+	}
+	return 0, 0, false
+}
+
+func (rl *RateLimiter) Enforce(cfg model.ServerConfig, ctx model.PacketContext, res model.VerdictResult, nowUtc time.Time) model.VerdictResult {
+	if !res.Allow || res.MatchedID == "" {
+		return res
+	}
+	var matchedGr *model.GranularRule
+	for _, ex := range cfg.AppExceptions {
+		if ex.Disabled || ex.ID != res.MatchedID || ex.PolicyKind != model.PolicyRuleList {
+			continue
+		}
+		for i := range ex.Rules {
+			gr := &ex.Rules[i]
+			if !gr.Disabled && gr.Action == model.ActionAllow && strings.TrimSpace(gr.RateLimit) != "" && granularMatches(*gr, ctx) {
+				matchedGr = gr
+				break
+			}
+		}
+		if matchedGr != nil {
+			break
+		}
+	}
+	if matchedGr == nil {
+		return res
+	}
+	limit, win, ok := ParseRateLimitSpec(matchedGr.RateLimit)
+	if !ok {
+		return res
+	}
+	key := matchedGr.ID + "|" + ctx.RemoteIP
+	rl.mu.Lock()
+	defer rl.mu.Unlock()
+	cutoff := nowUtc.Add(-win)
+	var kept []time.Time
+	for _, ts := range rl.windows[key] {
+		if ts.After(cutoff) {
+			kept = append(kept, ts)
+		}
+	}
+	if len(kept) >= limit {
+		rl.windows[key] = kept
+		return model.VerdictResult{
+			Allow:       false,
+			Weight:      res.Weight + 1,
+			ReasonLabel: fmt.Sprintf("Rate Limit Exceeded (%s)", matchedGr.RateLimit),
+			MatchedID:   res.MatchedID,
+		}
+	}
+	kept = append(kept, nowUtc)
+	rl.windows[key] = kept
+	if len(rl.windows) > 4096 {
+		for k, v := range rl.windows {
+			if len(v) == 0 || v[len(v)-1].Before(cutoff) {
+				delete(rl.windows, k)
+			}
+		}
+	}
+	return res
 }

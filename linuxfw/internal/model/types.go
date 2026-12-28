@@ -31,11 +31,11 @@ const (
 type SubjectKind string
 
 const (
-	SubjectExe     SubjectKind = "Executable"
+	SubjectExe      SubjectKind = "Executable"
 	SubjectWildcard SubjectKind = "Wildcard"
-	SubjectService SubjectKind = "Service"
-	SubjectUser    SubjectKind = "User"
-	SubjectGlobal  SubjectKind = "Global"
+	SubjectService  SubjectKind = "Service"
+	SubjectUser     SubjectKind = "User"
+	SubjectGlobal   SubjectKind = "Global"
 )
 
 type PolicyKind string
@@ -65,35 +65,35 @@ type GranularRule struct {
 }
 
 type AppException struct {
-	ID                string         `json:"id"`
-	SubjectKind       SubjectKind    `json:"subjectKind"`
-	Target            string         `json:"target"` // exe path, glob, systemd unit, username, or *
-	ExpectedSha256    string         `json:"expectedSha256,omitempty"`
-	PolicyKind        PolicyKind     `json:"policyKind"`
-	RestrictToLan     bool           `json:"restrictToLan,omitempty"`
-	ApplyToChildren   bool           `json:"applyToChildren,omitempty"`
-	OutTcpPorts       string         `json:"outTcpPorts,omitempty"`
-	OutUdpPorts       string         `json:"outUdpPorts,omitempty"`
-	InTcpPorts        string         `json:"inTcpPorts,omitempty"`
-	InUdpPorts        string         `json:"inUdpPorts,omitempty"`
-	Rules             []GranularRule `json:"rules,omitempty"`
-	Disabled          bool           `json:"disabled,omitempty"`
-	Comment           string         `json:"comment,omitempty"`
-	ExpiresAtUtc      *time.Time     `json:"expiresAtUtc,omitempty"`
+	ID              string         `json:"id"`
+	SubjectKind     SubjectKind    `json:"subjectKind"`
+	Target          string         `json:"target"` // exe path, glob, systemd unit, username, or *
+	ExpectedSha256  string         `json:"expectedSha256,omitempty"`
+	PolicyKind      PolicyKind     `json:"policyKind"`
+	RestrictToLan   bool           `json:"restrictToLan,omitempty"`
+	ApplyToChildren bool           `json:"applyToChildren,omitempty"`
+	OutTcpPorts     string         `json:"outTcpPorts,omitempty"`
+	OutUdpPorts     string         `json:"outUdpPorts,omitempty"`
+	InTcpPorts      string         `json:"inTcpPorts,omitempty"`
+	InUdpPorts      string         `json:"inUdpPorts,omitempty"`
+	Rules           []GranularRule `json:"rules,omitempty"`
+	Disabled        bool           `json:"disabled,omitempty"`
+	Comment         string         `json:"comment,omitempty"`
+	ExpiresAtUtc    *time.Time     `json:"expiresAtUtc,omitempty"`
 }
 
 type LanIpRule struct {
 	ID             string     `json:"id"`
 	Enabled        bool       `json:"enabled"`
-	Address        string     `json:"address"` // IP, CIDR, *, LocalSubnet
-	Protocol       string     `json:"protocol"` // any, tcp, udp
-	InboundAction  string     `json:"inboundAction"`  // Default, Allow, Block
+	Address        string     `json:"address"`       // IP, CIDR, *, LocalSubnet
+	Protocol       string     `json:"protocol"`      // any, tcp, udp
+	InboundAction  string     `json:"inboundAction"` // Default, Allow, Block
 	InboundPorts   string     `json:"inboundPorts,omitempty"`
 	OutboundAction string     `json:"outboundAction"` // Default, Allow, Block
 	OutboundPorts  string     `json:"outboundPorts,omitempty"`
-	Note            string `json:"note,omitempty"`
-	NativeBackend   string `json:"nativeBackend,omitempty"` // "", "ufw", "firewalld", "ufw+firewalld"
-	ExpiresAtUtc    *time.Time `json:"expiresAtUtc,omitempty"`
+	Note           string     `json:"note,omitempty"`
+	NativeBackend  string     `json:"nativeBackend,omitempty"` // "", "ufw", "firewalld", "ufw+firewalld"
+	ExpiresAtUtc   *time.Time `json:"expiresAtUtc,omitempty"`
 }
 
 type DockerContainerRule struct {
@@ -107,37 +107,40 @@ type DockerContainerRule struct {
 }
 
 type ScheduleRule struct {
-	ID              string     `json:"id"`
-	Enabled         bool       `json:"enabled"`
-	Action          RuleAction `json:"action"` // Allow or Block
-	SubjectKind     SubjectKind `json:"subjectKind"`
-	Target          string     `json:"target"`
-	Direction       Direction  `json:"direction"`
-	Protocol        string     `json:"protocol"`
-	RemoteAddresses string     `json:"remoteAddresses,omitempty"`
-	Ports           string     `json:"ports,omitempty"`
-	Kind            string     `json:"kind"` // OnceRange | RecurringDays
-	OutsideBehavior string     `json:"outsideBehavior"` // Revert | Opposite
-	StartTimeUtc    *time.Time `json:"startTimeUtc,omitempty"`
-	EndTimeUtc      *time.Time `json:"endTimeUtc,omitempty"`
-	StartSeconds    int        `json:"startSeconds,omitempty"`
-	EndSeconds      int        `json:"endSeconds,omitempty"`
-	DaysMask        int        `json:"daysMask,omitempty"`
+	ID               string      `json:"id"`
+	Enabled          bool        `json:"enabled"`
+	Action           RuleAction  `json:"action"` // Allow or Block
+	SubjectKind      SubjectKind `json:"subjectKind"`
+	Target           string      `json:"target"`
+	Direction        Direction   `json:"direction"`
+	Protocol         string      `json:"protocol"`
+	RemoteAddresses  string      `json:"remoteAddresses,omitempty"`
+	Ports            string      `json:"ports,omitempty"`
+	Kind             string      `json:"kind"`            // OnceRange | RecurringDays
+	OutsideBehavior  string      `json:"outsideBehavior"` // Revert | Opposite
+	StartTimeUtc     *time.Time  `json:"startTimeUtc,omitempty"`
+	EndTimeUtc       *time.Time  `json:"endTimeUtc,omitempty"`
+	StartSeconds     int         `json:"startSeconds,omitempty"`
+	EndSeconds       int         `json:"endSeconds,omitempty"`
+	DaysMask         int         `json:"daysMask,omitempty"`
+	UtcOffsetMinutes *int        `json:"utcOffsetMinutes,omitempty"`
 }
 
 type BlocklistConfig struct {
-	EnableBlocklists   bool   `json:"enableBlocklists"`
-	EnablePortBlocklist bool  `json:"enablePortBlocklist"`
-	EnableHostsBlocklist bool `json:"enableHostsBlocklist"`
-	CustomBlockedIps   string `json:"customBlockedIps,omitempty"`
-	CustomBlockedPorts string `json:"customBlockedPorts,omitempty"`
+	EnableBlocklists     bool   `json:"enableBlocklists"`
+	EnablePortBlocklist  bool   `json:"enablePortBlocklist"`
+	EnableHostsBlocklist bool   `json:"enableHostsBlocklist"`
+	CustomBlockedIps     string `json:"customBlockedIps,omitempty"`
+	CustomBlockedPorts   string `json:"customBlockedPorts,omitempty"`
 }
 
 type AutoBanConfig struct {
-	Enabled      bool `json:"enabled"`
-	Threshold    int  `json:"threshold"`    // e.g. 15 blocked hits
-	WindowSec    int  `json:"windowSec"`    // e.g. 60 seconds
-	DurationMins int  `json:"durationMins"` // e.g. 30 minutes
+	Enabled      bool   `json:"enabled"`
+	Threshold    int    `json:"threshold"`    // e.g. 15 blocked hits
+	WindowSec    int    `json:"windowSec"`    // e.g. 60 seconds
+	DurationMins int    `json:"durationMins"` // e.g. 30 minutes
+	AllowBanLan  bool   `json:"allowBanLan,omitempty"`
+	WhitelistIps string `json:"whitelistIps,omitempty"`
 }
 
 type WebhookConfig struct {
@@ -156,22 +159,23 @@ type ConfigSnapshotInfo struct {
 }
 
 type ServerConfig struct {
-	Mode                   FirewallMode    `json:"mode"`
-	ProtectedSshPort       int             `json:"protectedSshPort"`
-	AllowLocalSubnet       bool            `json:"allowLocalSubnet"`
-	EnableExeHashGuard     bool            `json:"enableExeHashGuard"`
-	EnablePortScanProtect  bool                  `json:"enablePortScanProtect"`
-	EnableRawSocketBlock   bool                  `json:"enableRawSocketBlock"`
-	IcmpPingMode           string                `json:"icmpPingMode,omitempty"` // AllowAll | BlockInternet | BlockAll
-	BlockedInterfaces      []string              `json:"blockedInterfaces,omitempty"`
-	Blocklists             BlocklistConfig       `json:"blocklists"`
-	AutoBan                AutoBanConfig         `json:"autoBan"`
-	Webhook                WebhookConfig         `json:"webhook"`
-	AppExceptions          []AppException        `json:"appExceptions"`
-	LanRules               []LanIpRule           `json:"lanRules"`
-	DockerRules            []DockerContainerRule `json:"dockerRules,omitempty"`
-	Schedules              []ScheduleRule        `json:"schedules,omitempty"`
-	UpdatedAtUtc           time.Time       `json:"updatedAtUtc"`
+	Mode                  FirewallMode          `json:"mode"`
+	ProtectedSshPort      int                   `json:"protectedSshPort"`
+	AllowLocalSubnet      bool                  `json:"allowLocalSubnet"`
+	EnableExeHashGuard    bool                  `json:"enableExeHashGuard"`
+	EnablePortScanProtect bool                  `json:"enablePortScanProtect"`
+	EnableRawSocketBlock  bool                  `json:"enableRawSocketBlock"`
+	IcmpPingMode          string                `json:"icmpPingMode,omitempty"`          // AllowAll | BlockInternet | BlockAll
+	DockerDefaultOutbound string                `json:"dockerDefaultOutbound,omitempty"` // ""/AllowAll | BlockInternet | BlockAll
+	BlockedInterfaces     []string              `json:"blockedInterfaces,omitempty"`
+	Blocklists            BlocklistConfig       `json:"blocklists"`
+	AutoBan               AutoBanConfig         `json:"autoBan"`
+	Webhook               WebhookConfig         `json:"webhook"`
+	AppExceptions         []AppException        `json:"appExceptions"`
+	LanRules              []LanIpRule           `json:"lanRules"`
+	DockerRules           []DockerContainerRule `json:"dockerRules,omitempty"`
+	Schedules             []ScheduleRule        `json:"schedules,omitempty"`
+	UpdatedAtUtc          time.Time             `json:"updatedAtUtc"`
 }
 
 type PacketContext struct {

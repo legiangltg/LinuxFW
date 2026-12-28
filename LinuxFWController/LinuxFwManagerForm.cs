@@ -210,6 +210,7 @@ namespace LinuxFWController
                 MakeBtn(Utils.T("Isolate Container", "Cô lập Container"), AppIcons.ShieldRedBitmap, AsyncAct(() => ApplyDockerContainerPolicyAsync("BlockAll"))),
                 MakeBtn(Utils.T("Clear Container Rule", "Mở Container / Xóa luật"), AppIcons.AddBitmap, AsyncAct(() => ApplyDockerContainerPolicyAsync("Clear"))),
                 MakeBtn(Utils.T("Bridge CIDR...", "Luật Subnet Bridge..."), null, AsyncAct(AddDockerBridgeRuleAsync)),
+                MakeBtn(Utils.T("Docker Default Policy...", "Mặc định Docker ra Net..."), null, AsyncAct(CycleDockerDefaultPolicyAsync)),
                 MakeBtn(Utils.T("Refresh Docker", "Làm mới"), AppIcons.RefreshBitmap, AsyncAct(ReloadAsync))
             }));
 
@@ -342,7 +343,7 @@ namespace LinuxFWController
                 if (!Ssh.IsAgentInstalled)
                 {
                     int ruleCount = CurrentStatus.Config.LanRules.Count + CurrentStatus.Config.AppExceptions.Sum(x => x.Rules?.Count ?? 0);
-                    lblStatus.Text = $"{CurrentStatus.OSPrettyName} | Native Mode (No linuxfw): {nativeTag} | {(CurrentStatus.Mode == "Normal" ? "ACTIVE" : "INACTIVE")} | {ruleCount} Rule(s)";
+                    lblStatus.Text = $"{CurrentStatus.OSPrettyName} | No linuxfw (Native: {nativeTag} | {(CurrentStatus.Mode == "Normal" ? "ACTIVE" : "INACTIVE")}) | {ruleCount} Rule(s) — Use UFW/firewalld Managers for dedicated controls";
                 }
                 else
                 {
@@ -369,7 +370,8 @@ namespace LinuxFWController
                 if (q.Length > 0 && ex.Target.IndexOf(q, StringComparison.OrdinalIgnoreCase) < 0 && (ex.Comment ?? "").IndexOf(q, StringComparison.OrdinalIgnoreCase) < 0) continue;
                 string ports = ex.PolicyKind == "RuleList" ? $"{ex.Rules?.Count ?? 0} granular rule(s)"
                     : (ex.PolicyKind == "OnlySpecifiedPorts" ? $"Out[{ex.OutTcpPorts}/{ex.OutUdpPorts}] In[{ex.InTcpPorts}/{ex.InUdpPorts}]" : "*");
-                var li = new ListViewItem(new[] { ex.Target, ex.SubjectKind, ex.PolicyKind, ports, ex.Comment ?? "" }) { Tag = ex };
+                string commentTxt = string.IsNullOrEmpty(ex.ExpectedSha256) ? (ex.Comment ?? "") : $"[SHA256] {ex.Comment}".Trim();
+                var li = new ListViewItem(new[] { ex.Target, ex.SubjectKind, ex.PolicyKind, ports, commentTxt }) { Tag = ex };
                 if (ex.Disabled) li.BackColor = grayBg;
                 else if (ex.PolicyKind == "HardBlock" || (ex.PolicyKind == "RuleList" && ex.Rules != null && ex.Rules.All(r => r.Action == "Block"))) li.BackColor = redBg;
                 lvApps.Items.Add(li);
@@ -482,7 +484,7 @@ namespace LinuxFWController
                     ? Utils.T("BlockInternet (Allow LAN Ping, block WAN)", "Chặn Ping từ Internet (vẫn cho mạng LAN Ping)")
                     : Utils.T("AllowAll (Permit ICMP/ICMPv6 Ping)", "Cho phép Ping (ICMP/ICMPv6) bình thường"));
             lvKernel.Items.Add(new ListViewItem(new[] { "ICMP Ping Policy (Echo Request)", string.IsNullOrEmpty(cfg.IcmpPingMode) ? "AllowAll" : cfg.IcmpPingMode, icmpDesc }) { BackColor = cfg.IcmpPingMode == "BlockAll" || cfg.IcmpPingMode == "BlockInternet" ? redBg : Color.Empty });
-            lvKernel.Items.Add(new ListViewItem(new[] { "Docker Container / Bridge Policies", $"{cfg.DockerRules.Count} rule(s)", Utils.T("Per-container / bridge subnet Internet/isolation filtering", "Kiểm soát container Docker ra Internet hoặc cô lập bridge subnet") }));
+            lvKernel.Items.Add(new ListViewItem(new[] { "Docker Container / Bridge Policies", $"{cfg.DockerRules.Count} rule(s) | Default: {(string.IsNullOrEmpty(cfg.DockerDefaultOutbound) ? "AllowAll" : cfg.DockerDefaultOutbound)}", Utils.T("Per-container / bridge subnet and default Internet/isolation policy", "Kiểm soát container Docker riêng lẻ và chính sách mặc định khi chưa có rule") }));
             lvKernel.Items.Add(new ListViewItem(new[] { "Port Scan Protection", cfg.EnablePortScanProtect ? "Enabled (Blocking)" : "Disabled", Utils.T("Drop NULL/SYN-FIN/invalid scan packets", "Chặn gói dò quét cổng ở kernel nftables") }) { BackColor = cfg.EnablePortScanProtect ? redBg : grayBg });
             lvKernel.Items.Add(new ListViewItem(new[] { "Raw Socket / Non-TCP-UDP Block", cfg.EnableRawSocketBlock ? "Enabled (Blocking)" : "Disabled", Utils.T("Drop raw IP packets outside TCP/UDP/ICMP", "Chặn gói tầng raw ngoài TCP/UDP/ICMP") }) { BackColor = cfg.EnableRawSocketBlock ? redBg : grayBg });
             lvKernel.Items.Add(new ListViewItem(new[] { "Executable SHA-256 Hash Guard", cfg.EnableExeHashGuard ? "Enabled" : "Disabled", Utils.T("Verify binary integrity against rule", "Chặn nếu file binary bị thay đổi") }));
@@ -657,6 +659,19 @@ namespace LinuxFWController
                 : (cur == "BlockInternet" ? "BlockAll" : "AllowAll");
             CurrentStatus.Config.IcmpPingMode = next;
             await SaveConfigAsync();
+        }
+
+        private async Task CycleDockerDefaultPolicyAsync()
+        {
+            if (!RequireAgentForFeature("Chính sách mặc định Docker ra Net", "Docker Default Outbound Policy")) return;
+            string cur = CurrentStatus.Config.DockerDefaultOutbound ?? "AllowAll";
+            string next = string.IsNullOrEmpty(cur) || cur == "AllowAll"
+                ? "BlockInternet"
+                : (cur == "BlockInternet" ? "BlockAll" : "AllowAll");
+            CurrentStatus.Config.DockerDefaultOutbound = next;
+            await SaveConfigAsync();
+            if (!IsClosingOrDisposed)
+                MessageBox.Show(this, Utils.T($"Docker default outbound policy set to: {next}", $"Đã đổi chính sách mặc định Docker (container chưa có luật riêng) thành: {next}"), "LinuxFW Controller", MessageBoxButtons.OK, MessageBoxIcon.Information);
         }
 
         private static string DescribeDockerPortState(LinuxFwServerConfig cfg, int port, string proto, out bool isBlocked, out bool isAllowed)
@@ -896,6 +911,7 @@ namespace LinuxFWController
             using var dlg = new AppExceptionEditorForm(null, Config, Ssh);
             if (dlg.ShowDialog(this) != DialogResult.OK) return;
             CurrentStatus.Config.AppExceptions.Add(dlg.Result);
+            PromptEnableHashGuardIfNeeded(dlg.Result);
             await SaveConfigAsync();
         }
 
@@ -907,12 +923,22 @@ namespace LinuxFWController
             if (dlg.ShowDialog(this) != DialogResult.OK) return;
             int idx = CurrentStatus.Config.AppExceptions.FindIndex(x => x.Id == ex.Id);
             if (idx >= 0) CurrentStatus.Config.AppExceptions[idx] = dlg.Result;
+            PromptEnableHashGuardIfNeeded(dlg.Result);
             await SaveConfigAsync();
+        }
+
+        private void PromptEnableHashGuardIfNeeded(AppException ex)
+        {
+            if (!string.IsNullOrEmpty(ex.ExpectedSha256) && !CurrentStatus.Config.EnableExeHashGuard)
+            {
+                if (MessageBox.Show(this, Utils.T("You pinned an Expected SHA-256 hash on this rule, but 'Executable SHA-256 Hash Guard' is currently OFF.\nEnable Hash Guard globally now?", "Bạn vừa ghim mã SHA-256 cho ứng dụng này nhưng 'Hash Guard (SHA-256)' đang TẮT.\nBật Hash Guard ngay để quy tắc có hiệu lực?"), "LinuxFW Controller", MessageBoxButtons.YesNo, MessageBoxIcon.Question) == DialogResult.Yes)
+                    CurrentStatus.Config.EnableExeHashGuard = true;
+            }
         }
 
         private async Task AddGeoIpCountryAsync()
         {
-            using var dlg = new GeoIpCountryDialog(Config);
+            using var dlg = new GeoIpCountryDialog(Config, !Ssh.IsAgentInstalled);
             if (dlg.ShowDialog(this) != DialogResult.OK || dlg.CreatedRules.Count == 0) return;
             CurrentStatus.Config.LanRules.AddRange(dlg.CreatedRules);
             await SaveConfigAsync();
@@ -1113,9 +1139,39 @@ namespace LinuxFWController
             await SaveConfigAsync();
         }
 
+        private bool ConfirmDeleteIfNativeSshRule(IEnumerable<ListViewItem> selectedItems)
+        {
+            if (Ssh.IsAgentInstalled) return true;
+            int sshPort = Config.GetActiveHost()?.ProtectedSshPort ?? 22;
+            string sshTxt = sshPort.ToString();
+            foreach (ListViewItem li in selectedItems)
+            {
+                if (li.Tag is ValueTuple<string, string, string> g && g.Item1 == "APP_GR")
+                {
+                    var gr = CurrentStatus.Config.AppExceptions.FirstOrDefault(x => x.Id == g.Item2)?.Rules?.FirstOrDefault(r => r.Id == g.Item3);
+                    if (gr != null && string.Equals(gr.Action, "Allow", StringComparison.OrdinalIgnoreCase))
+                    {
+                        string lp = (gr.LocalPorts ?? "").Trim();
+                        string nm = (gr.Name ?? "").Trim();
+                        if (LinuxRuleDiagnostics.MatchesPortSpec(sshPort, lp) || LinuxRuleDiagnostics.MatchesPortSpec(22, lp)
+                            || nm.IndexOf("OpenSSH", StringComparison.OrdinalIgnoreCase) >= 0
+                            || nm.IndexOf("service: ssh", StringComparison.OrdinalIgnoreCase) >= 0)
+                        {
+                            return MessageBox.Show(this,
+                                Utils.T($"WARNING (Native Firewall Mode): You are about to delete a rule that may allow SSH access (port {sshTxt}).\nDeleting the last SSH allow rule on UFW / firewalld can immediately lock you out of this server!\n\nDelete anyway?",
+                                        $"CẢNH BÁO MẤT KẾT NỐI SSH (Chế độ Native): Quy tắc sắp xóa có thể đang mở quyền truy cập SSH (cổng {sshTxt}).\nỞ chế độ UFW / firewalld trực tiếp, xóa mất quy tắc SSH cuối cùng sẽ làm bạn mất kết nối ngay lập tức!\n\nVẫn chắc chắn xóa?"),
+                                "LinuxFW Controller", MessageBoxButtons.YesNo, MessageBoxIcon.Warning, MessageBoxDefaultButton.Button2) == DialogResult.Yes;
+                        }
+                    }
+                }
+            }
+            return true;
+        }
+
         private async Task RemoveBlockedPortAsync()
         {
             if (lvPorts.SelectedItems.Count == 0) return;
+            if (!ConfirmDeleteIfNativeSshRule(lvPorts.SelectedItems.Cast<ListViewItem>())) return;
             var rem = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
             foreach (ListViewItem li in lvPorts.SelectedItems)
             {
@@ -1219,6 +1275,21 @@ namespace LinuxFWController
         private async Task BlockIfaceAsync(bool block)
         {
             if (!RequireAgentForFeature("Chặn theo Card mạng", "Interface Blocking")) return;
+            if (lvIfaces.SelectedItems.Count == 0) return;
+            if (block)
+            {
+                var names = new List<string>();
+                foreach (ListViewItem li in lvIfaces.SelectedItems)
+                    if (li.Tag is RemoteNetInterfaceInfo inf && !string.Equals(inf.Name, "lo", StringComparison.OrdinalIgnoreCase))
+                        names.Add(inf.Name);
+                if (names.Count > 0 && MessageBox.Show(this,
+                    Utils.T($"Block ALL non-SSH traffic on network interface(s): {string.Join(", ", names)}?",
+                            $"Chặn toàn bộ lưu lượng (trừ cổng SSH) trên card mạng: {string.Join(", ", names)}?"),
+                    "LinuxFW Controller", MessageBoxButtons.YesNo, MessageBoxIcon.Warning, MessageBoxDefaultButton.Button2) != DialogResult.Yes)
+                {
+                    return;
+                }
+            }
             CurrentStatus.Config.BlockedInterfaces ??= new List<string>();
             foreach (ListViewItem li in lvIfaces.SelectedItems)
             {

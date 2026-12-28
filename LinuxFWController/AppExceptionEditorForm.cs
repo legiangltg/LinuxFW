@@ -11,9 +11,9 @@ namespace LinuxFWController
         private readonly AppConfig Config;
         private readonly SshLinuxFwClient? Ssh;
         private readonly ComboBox cmbSubjectKind, cmbPolicyKind;
-        private readonly TextBox txtTarget, txtOutTcp, txtOutUdp, txtInTcp, txtInUdp, txtComment;
+        private readonly TextBox txtTarget, txtOutTcp, txtOutUdp, txtInTcp, txtInUdp, txtSha256, txtComment;
         private readonly CheckBox chkDisabled, chkLanOnly;
-        private readonly Button btnPickRemote;
+        private readonly Button btnPickRemote, btnFetchSha;
 
         public AppException Result { get; }
 
@@ -27,7 +27,7 @@ namespace LinuxFWController
             this.FormBorderStyle = FormBorderStyle.FixedDialog;
             this.MaximizeBox = false; this.MinimizeBox = false;
             this.StartPosition = FormStartPosition.CenterParent;
-            this.ClientSize = new Size(540, 362);
+            this.ClientSize = new Size(540, 396);
 
             int y = 14;
             Controls.Add(new Label { Text = Utils.T("Subject Type:", "Loại đối tượng:"), Location = new Point(14, y + 3), AutoSize = true });
@@ -67,6 +67,13 @@ namespace LinuxFWController
             txtInUdp = new TextBox { Location = new Point(385, y), Width = 140, Text = Result.InUdpPorts ?? "" };
             y += 30;
 
+            Controls.Add(new Label { Text = Utils.T("SHA-256 Guard:", "Hash Guard (SHA-256):"), Location = new Point(14, y + 3), AutoSize = true });
+            txtSha256 = new TextBox { Location = new Point(145, y), Width = 282, Text = Result.ExpectedSha256 ?? "" };
+            Utils.SetPlaceholder(txtSha256, Utils.T("Optional 64-hex binary SHA-256", "Tùy chọn: mã SHA-256 (64 ký tự hex)"));
+            btnFetchSha = new Button { Text = Utils.T("Fetch", "Lấy Hash"), Location = new Point(433, y - 1), Size = new Size(92, 25), Enabled = Ssh != null && Ssh.IsConnected };
+            btnFetchSha.Click += async (_, _) => await FetchRemoteSha256Async();
+            y += 30;
+
             Controls.Add(new Label { Text = Utils.T("Comment:", "Ghi chú:"), Location = new Point(14, y + 3), AutoSize = true });
             txtComment = new TextBox { Location = new Point(145, y), Width = 380, Text = Result.Comment ?? "" };
             y += 42;
@@ -75,7 +82,7 @@ namespace LinuxFWController
             btnOk.Click += (_, _) => Save();
             var btnCancel = new Button { Text = Utils.T("Cancel", "Hủy"), DialogResult = DialogResult.Cancel, Location = new Point(434, y), Size = new Size(90, 30) };
             this.AcceptButton = btnOk; this.CancelButton = btnCancel;
-            Controls.AddRange(new Control[] { cmbSubjectKind, txtTarget, btnPickRemote, cmbPolicyKind, chkLanOnly, chkDisabled, txtOutTcp, txtOutUdp, txtInTcp, txtInUdp, txtComment, btnOk, btnCancel });
+            Controls.AddRange(new Control[] { cmbSubjectKind, txtTarget, btnPickRemote, cmbPolicyKind, chkLanOnly, chkDisabled, txtOutTcp, txtOutUdp, txtInTcp, txtInUdp, txtSha256, btnFetchSha, txtComment, btnOk, btnCancel });
             cmbPolicyKind.SelectedIndexChanged += (_, _) => TogglePorts();
             cmbSubjectKind.SelectedIndexChanged += (_, _) => ToggleSubject();
             TogglePorts();
@@ -96,6 +103,35 @@ namespace LinuxFWController
             if (isGlobal) txtTarget.Text = "*";
             txtTarget.Enabled = !isGlobal;
             btnPickRemote.Enabled = Ssh != null && Ssh.IsConnected && !isGlobal;
+            bool isExe = string.Equals(kind, "Executable", StringComparison.OrdinalIgnoreCase);
+            txtSha256.Enabled = isExe;
+            btnFetchSha.Enabled = Ssh != null && Ssh.IsConnected && isExe;
+        }
+
+        private async Task FetchRemoteSha256Async()
+        {
+            if (Ssh == null || !Ssh.IsConnected) return;
+            string path = txtTarget.Text.Trim();
+            if (string.IsNullOrEmpty(path) || path == "*")
+            {
+                MessageBox.Show(this, Utils.T("Enter an executable path first.", "Vui lòng nhập đường dẫn binary trước."), "LinuxFW Controller");
+                return;
+            }
+            btnFetchSha.Enabled = false;
+            try
+            {
+                string escaped = "'" + path.Replace("'", "'\\''") + "'";
+                var r = await Ssh.RunCommandAsync($"sha256sum {escaped} 2>/dev/null | awk '{{print $1}}'", asRoot: true, timeoutSec: 10);
+                string hash = (r.StdOut ?? "").Trim().ToLowerInvariant();
+                if (hash.Length != 64)
+                {
+                    MessageBox.Show(this, Utils.T("Could not compute SHA-256 on Linux host (file not found or unreadable).", "Không tính được SHA-256 trên máy chủ Linux (không thấy file hoặc không đọc được)."), "LinuxFW Controller", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+                    return;
+                }
+                txtSha256.Text = hash;
+            }
+            catch (Exception ex) { if (!IsDisposed) MessageBox.Show(this, ex.Message, "LinuxFW Controller", MessageBoxButtons.OK, MessageBoxIcon.Error); }
+            finally { if (!IsDisposed) ToggleSubject(); }
         }
 
         private async Task PickFromRemoteAsync()
@@ -183,6 +219,13 @@ namespace LinuxFWController
             Result.OutUdpPorts = txtOutUdp.Text.Trim();
             Result.InTcpPorts = txtInTcp.Text.Trim();
             Result.InUdpPorts = txtInUdp.Text.Trim();
+            string sha = txtSha256.Text.Trim().ToLowerInvariant();
+            if (sha.Length > 0 && (sha.Length != 64 || !System.Text.RegularExpressions.Regex.IsMatch(sha, "^[0-9a-f]{64}$")))
+            {
+                MessageBox.Show(this, Utils.T("SHA-256 must be 64 hexadecimal characters (or leave blank).", "Mã SHA-256 phải gồm đúng 64 ký tự hex (hoặc để trống)."), "LinuxFW Controller", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+                return;
+            }
+            Result.ExpectedSha256 = string.IsNullOrEmpty(sha) ? null : sha;
             Result.Comment = txtComment.Text.Trim();
             DialogResult = DialogResult.OK;
             Close();

@@ -428,6 +428,30 @@ namespace LinuxFW.Tests
             fwdAfterDel.AppExceptions.Clear();
             var delFwdCmds = NativeFirewallHelper.BuildDiffCommands(fwdParsed.Snapshot.Config, fwdAfterDel, false, true, true, "", fwdParsed.RawFirewalldAll, "firewalld");
             Assert(delFwdCmds.Exists(c => c.Contains("--remove-rich-rule=") && c.Contains("203.0.113.5")) && delFwdCmds[delFwdCmds.Count - 1] == "firewall-cmd --reload", "BuildDiffCommands removes firewalld rich rules and reloads");
+
+            // Business-logic fields sync & serialization checks (AutoBan whitelist/AllowBanLan, Schedule UtcOffsetMinutes, DockerDefaultOutbound)
+            var srcCfg = new LinuxFwServerConfig { DockerDefaultOutbound = "BlockInternet" };
+            srcCfg.AutoBan.AllowBanLan = false;
+            srcCfg.AutoBan.WhitelistIps = "203.0.113.10";
+            srcCfg.Schedules.Add(new ScheduleRule { UtcOffsetMinutes = 420 });
+            var dstCfg = new LinuxFwServerConfig();
+            FleetSyncHelper.CopySelectedSections(srcCfg, dstCfg, apps: false, lan: false, docker: true, blocklists: false, schedules: true, security: true);
+            Assert(dstCfg.DockerDefaultOutbound == "BlockInternet" && !dstCfg.AutoBan.AllowBanLan && dstCfg.AutoBan.WhitelistIps == "203.0.113.10" && dstCfg.Schedules[0].UtcOffsetMinutes == 420, "FleetSyncHelper preserves DockerDefaultOutbound, AutoBan Whitelist/AllowBanLan, and Schedule UtcOffsetMinutes");
+
+            // Standalone UFW & firewalld helper tests
+            string ufwSample = "===UFW_INST===\n1\n===UFW_STAT===\nStatus: active\nTo Action From\n-- ------ ----\n[ 1] 22/tcp ALLOW IN Anywhere # SSH\n[ 2] 8080/tcp DENY FWD Anywhere\n[ 3] 22/tcp (v6) ALLOW IN Anywhere (v6)\n===UFW_VERB===\nStatus: active\nLogging: on (low)\nDefault: deny (incoming), allow (outgoing), reject (routed)\n===UFW_ADDED===\n";
+            var ufwParsed = StandaloneFirewallHelper.ParseUfwDetails(ufwSample);
+            Assert(ufwParsed.Installed && ufwParsed.Active && ufwParsed.DefaultIncoming == "deny" && ufwParsed.DefaultRouted == "reject" && ufwParsed.Rules.Count == 3 && ufwParsed.Rules[2].IsV6, "ParseUfwDetails extracts defaults, rule numbers, FWD, and IPv6");
+            var ufwDelCmds = StandaloneFirewallHelper.BuildUfwDeleteByNumbersCommands(new[] { 1, 3, 2 });
+            Assert(ufwDelCmds.Count == 3 && ufwDelCmds[0] == "ufw --force delete 3" && ufwDelCmds[2] == "ufw --force delete 1", "BuildUfwDeleteByNumbersCommands orders deletes descending");
+            string ufwRouteCmd = StandaloneFirewallHelper.BuildUfwAddCommand("deny", "route", "tcp", "", "172.17.0.2", "80", "", "docker block");
+            Assert(ufwRouteCmd.StartsWith("ufw 'route' 'deny'") && ufwRouteCmd.Contains("'172.17.0.2'") && ufwRouteCmd.Contains("'80'"), "BuildUfwAddCommand supports UFW route rules for Docker");
+
+            string fwdSample = "===FWD_INST===\n1\n===FWD_RUN===\n1\n===FWD_EN===\nenabled\n===FWD_DEF===\npublic\n===FWD_ACT===\npublic\n  interfaces: eth0\n===FWD_ZONES===\npublic docker trusted\n===FWD_LISTALL===\npublic (active)\n  target: default\n  interfaces: eth0\n  sources: 10.0.0.0/8\n  services: ssh http\n  ports: 8080/tcp\n  masquerade: yes\n  rich rules:\n\trule family=\"ipv4\" source address=\"203.0.113.9\" drop\ndocker (active)\n  target: ACCEPT\n===FWD_SVCS===\nssh http https\n";
+            var fwdDet = StandaloneFirewallHelper.ParseFirewalldDetails(fwdSample);
+            Assert(fwdDet.Installed && fwdDet.Running && fwdDet.DefaultZone == "public" && fwdDet.AllZones.Count == 3 && fwdDet.Zones["public"].Masquerade && fwdDet.Zones["public"].RichRules.Count == 1, "ParseFirewalldDetails extracts zones, masquerade, services, ports, and rich rules");
+            string fwdCmd = StandaloneFirewallHelper.BuildFwdZoneOpCommand(true, "public", "--add-port=9090/tcp");
+            Assert(fwdCmd.Contains("--permanent --zone='public'") && fwdCmd.EndsWith("&& firewall-cmd --reload"), "BuildFwdZoneOpCommand adds permanent zone rule and reloads");
         }
     }
 }
