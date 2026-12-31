@@ -14,11 +14,11 @@ namespace LinuxFWController
         private readonly NotifyIcon Tray;
         private readonly ContextMenuStrip TrayMenu;
         private readonly ComboBox cmbHost;
-        private readonly Button btnConnect, btnDisconnect, btnDeployAgent, btnUninstallAgent, btnModeNormal, btnModeLanOnly, btnModeBlockAll, btnModeDisable, btnSnooze, btnSnoozeCancel, btnModeAllowOut, btnLearn;
-        private readonly Button btnTileLinuxFw, btnTileHistory, btnTileSchedules, btnTileUfw, btnTileFwd, btnTileConnections;
+        private readonly Button btnConnToggle, btnDeployAgent, btnUninstallAgent, btnModeNormal, btnModeLanOnly, btnModeBlockAll, btnModeDisable, btnSnooze, btnSnoozeCancel, btnModeAllowOut, btnLearn;
+        private readonly Button btnTileLinuxFw, btnTileLan, btnTileNativeFw, btnTileHistory, btnTileSchedules, btnTileConnections;
         private readonly CheckBox chkAlertIn, chkAlertOut;
         private readonly ToolStripMenuItem trayModeNormal, trayModeLanOnly, trayModeBlockAll, trayModeAllowOut, trayModeLearning, trayModeDisable;
-        private readonly ToolStripMenuItem trayRestoreInit, trayImportNative, trayUninstall, trayMgrLinuxFw, trayMgrUfw, trayMgrFwd, trayConnections, trayHistory, traySchedules, trayAlertIn, trayAlertOut;
+        private readonly ToolStripMenuItem trayRestoreInit, trayImportNative, trayUninstall, trayMgrLinuxFw, trayMgrLan, trayMgrUfw, trayMgrFwd, trayConnections, trayHistory, traySchedules, trayAlertIn, trayAlertOut;
         private readonly Label lblConnBadge, lblServerMeta, lblModeState, lblBandwidth, lblInboundSummary, lblOutboundSummary;
         private readonly ProgressBar pbBusy;
         private readonly ToolTip UiTips = new();
@@ -44,31 +44,27 @@ namespace LinuxFWController
             this.Text = "LinuxFW Controller (Per-App Linux Firewall over SSH)";
             this.Icon = AppIcons.ShieldGrey;
             this.StartPosition = FormStartPosition.CenterScreen;
-            this.ClientSize = new Size(796, 586);
-            this.MinimumSize = new Size(720, 560);
+            this.ClientSize = new Size(804, 534);
+            this.MinimumSize = new Size(730, 505);
 
-            var grpHost = new GroupBox { Text = Utils.T("Linux SSH Host (Ubuntu / Debian / Oracle Linux)", "Máy chủ Linux (Ubuntu / Debian / Oracle Linux)"), Location = new Point(12, 10), Size = new Size(772, 86), Anchor = AnchorStyles.Top | AnchorStyles.Left | AnchorStyles.Right };
-            cmbHost = new ComboBox { Location = new Point(12, 24), Width = 248, DropDownStyle = ComboBoxStyle.DropDownList, Anchor = AnchorStyles.Top | AnchorStyles.Left | AnchorStyles.Right };
-            btnConnect = new Button { Text = Utils.T("Connect", "Kết nối"), Location = new Point(266, 23), Size = new Size(82, 26), Anchor = AnchorStyles.Top | AnchorStyles.Right };
-            btnConnect.Click += async (_, _) => await ConnectActiveHostAsync();
-            btnDisconnect = new Button { Text = Utils.T("Disconnect", "Ngắt SSH"), Location = new Point(352, 23), Size = new Size(82, 26), Enabled = false, Anchor = AnchorStyles.Top | AnchorStyles.Right };
-            btnDisconnect.Click += async (_, _) => await DisconnectHostAsync();
-            var btnAddHost = new Button { Text = Utils.T("Add...", "Thêm..."), Location = new Point(438, 23), Size = new Size(68, 26), Anchor = AnchorStyles.Top | AnchorStyles.Right };
+            var grpHost = new GroupBox { Text = Utils.T("Linux SSH Host (Ubuntu / Debian / Oracle Linux)", "Máy chủ Linux (Ubuntu / Debian / Oracle Linux)"), Location = new Point(12, 10), Size = new Size(780, 86), Anchor = AnchorStyles.Top | AnchorStyles.Left | AnchorStyles.Right };
+            cmbHost = new ComboBox { Location = new Point(12, 24), Width = 330, DropDownStyle = ComboBoxStyle.DropDownList, Anchor = AnchorStyles.Top | AnchorStyles.Left | AnchorStyles.Right };
+            btnConnToggle = new Button { Text = Utils.T("Connect SSH", "Kết nối SSH"), Location = new Point(348, 23), Size = new Size(106, 26), Anchor = AnchorStyles.Top | AnchorStyles.Right };
+            btnConnToggle.Click += async (_, _) => { if (Ssh.IsConnected) await DisconnectHostAsync(); else await ConnectActiveHostAsync(); };
+            var btnAddHost = new Button { Text = Utils.T("Add...", "Thêm..."), Location = new Point(458, 23), Size = new Size(60, 26), Anchor = AnchorStyles.Top | AnchorStyles.Right };
             btnAddHost.Click += (_, _) => AddHost();
-            var btnEditHost = new Button { Text = Utils.T("Edit...", "Sửa..."), Location = new Point(510, 23), Size = new Size(68, 26), Anchor = AnchorStyles.Top | AnchorStyles.Right };
+            var btnEditHost = new Button { Text = Utils.T("Edit...", "Sửa..."), Location = new Point(522, 23), Size = new Size(56, 26), Anchor = AnchorStyles.Top | AnchorStyles.Right };
             btnEditHost.Click += (_, _) => EditHost();
-            var btnFleet = new Button { Text = Utils.T("Fleet Sync...", "Đa máy chủ..."), Location = new Point(468, 52), Size = new Size(110, 26), Anchor = AnchorStyles.Top | AnchorStyles.Right };
-            btnFleet.Click += (_, _) => ShowFleet();
-            btnDeployAgent = new Button { Text = Utils.T("Install / Update linuxfw", "Cài / Cập nhật linuxfw"), Location = new Point(584, 22), Size = new Size(168, 26), Enabled = false, Image = AppIcons.RefreshBitmap, TextImageRelation = TextImageRelation.ImageBeforeText, Anchor = AnchorStyles.Top | AnchorStyles.Right };
+            btnDeployAgent = new Button { Text = Utils.T("Install / Update linuxfw", "Cài / Cập nhật linuxfw"), Location = new Point(584, 22), Size = new Size(184, 26), Enabled = false, Image = AppIcons.RefreshBitmap, TextImageRelation = TextImageRelation.ImageBeforeText, Anchor = AnchorStyles.Top | AnchorStyles.Right };
             btnDeployAgent.Click += async (_, _) => await DeployAgentAsync();
-            btnUninstallAgent = new Button { Text = Utils.T("Uninstall linuxfw...", "Gỡ linuxfw..."), Location = new Point(584, 52), Size = new Size(168, 26), Enabled = false, Image = AppIcons.RemoveBitmap, TextImageRelation = TextImageRelation.ImageBeforeText, Anchor = AnchorStyles.Top | AnchorStyles.Right };
+            btnUninstallAgent = new Button { Text = Utils.T("Uninstall linuxfw...", "Gỡ linuxfw..."), Location = new Point(584, 52), Size = new Size(184, 26), Enabled = false, Image = AppIcons.RemoveBitmap, TextImageRelation = TextImageRelation.ImageBeforeText, Anchor = AnchorStyles.Top | AnchorStyles.Right };
             btnUninstallAgent.Click += async (_, _) => await UninstallAgentAsync();
 
             lblConnBadge = new Label { Text = Utils.T("Status: Disconnected", "Trạng thái: Chưa kết nối"), Location = new Point(12, 57), Width = 175, AutoEllipsis = true };
-            lblServerMeta = new Label { Text = "", Location = new Point(192, 57), Width = 270, AutoEllipsis = true, Anchor = AnchorStyles.Top | AnchorStyles.Left | AnchorStyles.Right };
-            grpHost.Controls.AddRange(new Control[] { cmbHost, btnConnect, btnDisconnect, btnAddHost, btnEditHost, btnFleet, btnDeployAgent, btnUninstallAgent, lblConnBadge, lblServerMeta });
+            lblServerMeta = new Label { Text = "", Location = new Point(192, 57), Width = 386, AutoEllipsis = true, Anchor = AnchorStyles.Top | AnchorStyles.Left | AnchorStyles.Right };
+            grpHost.Controls.AddRange(new Control[] { cmbHost, btnConnToggle, btnAddHost, btnEditHost, btnDeployAgent, btnUninstallAgent, lblConnBadge, lblServerMeta });
 
-            var grpMode = new GroupBox { Text = Utils.T("LinuxFW Per-App Mode && Direction Policy (Inbound / Outbound)", "Chế độ Tường lửa && Chính sách Chiều Vào / Chiều Ra"), Location = new Point(12, 104), Size = new Size(772, 180), Anchor = AnchorStyles.Top | AnchorStyles.Left | AnchorStyles.Right };
+            var grpMode = new GroupBox { Text = Utils.T("LinuxFW Per-App Mode && Direction Policy (Inbound / Outbound)", "Chế độ Tường lửa && Chính sách Chiều Vào / Chiều Ra"), Location = new Point(12, 104), Size = new Size(780, 180), Anchor = AnchorStyles.Top | AnchorStyles.Left | AnchorStyles.Right };
             lblModeState = new Label { Text = Utils.T("LinuxFW: Disconnected", "LinuxFW: Chưa kết nối"), Font = new Font(this.Font, FontStyle.Bold), Location = new Point(14, 22), Size = new Size(476, 20), Anchor = AnchorStyles.Top | AnchorStyles.Left | AnchorStyles.Right, AutoEllipsis = true };
             lblBandwidth = new Label { Text = "Up: - | Down: -", Location = new Point(496, 22), Size = new Size(262, 20), TextAlign = ContentAlignment.MiddleRight, Anchor = AnchorStyles.Top | AnchorStyles.Right };
 
@@ -181,18 +177,18 @@ namespace LinuxFWController
 
             grpMode.Controls.AddRange(new Control[] { lblModeState, lblBandwidth, tlpDirSummary, tlpModeTop, tlpModeSub, tlpAlerts });
 
-            var grpActions = new GroupBox { Text = Utils.T("Firewalls && Management Consoles", "Quản lý Tường lửa && Bảng điều khiển chức năng"), Location = new Point(12, 292), Size = new Size(772, 250), Anchor = AnchorStyles.Top | AnchorStyles.Bottom | AnchorStyles.Left | AnchorStyles.Right };
-            var tlpActions = new TableLayoutPanel { Location = new Point(10, 22), Size = new Size(752, 218), Anchor = AnchorStyles.Top | AnchorStyles.Bottom | AnchorStyles.Left | AnchorStyles.Right, ColumnCount = 3, RowCount = 4, BackColor = Color.Transparent };
+            var grpActions = new GroupBox { Text = Utils.T("Management Consoles", "Bảng điều khiển chức năng"), Location = new Point(12, 292), Size = new Size(780, 198), Anchor = AnchorStyles.Top | AnchorStyles.Bottom | AnchorStyles.Left | AnchorStyles.Right };
+            var tlpActions = new TableLayoutPanel { Location = new Point(10, 22), Size = new Size(760, 166), Anchor = AnchorStyles.Top | AnchorStyles.Bottom | AnchorStyles.Left | AnchorStyles.Right, ColumnCount = 3, RowCount = 3, BackColor = Color.Transparent };
             for (int c = 0; c < 3; c++) tlpActions.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 33.333f));
-            for (int r = 0; r < 4; r++) tlpActions.RowStyles.Add(new RowStyle(SizeType.Percent, 25f));
+            for (int r = 0; r < 3; r++) tlpActions.RowStyles.Add(new RowStyle(SizeType.Percent, 33.333f));
 
             Button MakeTile(string text, EventHandler act) { var b = new Button { Text = text, Dock = DockStyle.Fill, Margin = new Padding(5), AutoEllipsis = true }; b.Click += act; return b; }
             btnTileLinuxFw = MakeTile(Utils.T("LinuxFW Manager (Per-App)", "Quản lý LinuxFW (Theo App)"), (_, _) => ShowRulesManager());
             tlpActions.Controls.Add(btnTileLinuxFw, 0, 0);
-            btnTileUfw = MakeTile(Utils.T("UFW Firewall Manager", "Quản lý UFW (Riêng)"), (_, _) => ShowUfwManager());
-            tlpActions.Controls.Add(btnTileUfw, 1, 0);
-            btnTileFwd = MakeTile(Utils.T("firewalld Manager", "Quản lý firewalld (Riêng)"), (_, _) => ShowFirewalldManager());
-            tlpActions.Controls.Add(btnTileFwd, 2, 0);
+            btnTileLan = MakeTile(Utils.T("LAN Network Manager", "Quản lý Mạng LAN"), (_, _) => ShowLanManager());
+            tlpActions.Controls.Add(btnTileLan, 1, 0);
+            btnTileNativeFw = MakeTile(Utils.T("Native Firewall (UFW / FWD)", "Tường lửa gốc (UFW / FWD)"), async (_, _) => await OpenSmartNativeManagerAsync());
+            tlpActions.Controls.Add(btnTileNativeFw, 2, 0);
 
             btnTileConnections = MakeTile(Utils.T("Show Connections (Per-App)", "Xem kết nối (Theo App / PID)"), (_, _) => ShowConnections());
             tlpActions.Controls.Add(btnTileConnections, 0, 1);
@@ -203,44 +199,22 @@ namespace LinuxFWController
             btnTileSchedules = MakeTile(Utils.T("Scheduled App Rules", "Lên lịch Chặn / Mở App"), (_, _) => ShowSchedules());
             tlpActions.Controls.Add(btnTileSchedules, 0, 2);
             tlpActions.Controls.Add(MakeTile(Utils.T("Blocklists && URL Feeds", "Soạn Blocklists && URL Feeds"), (_, _) => ShowBlocklists()), 1, 2);
-            tlpActions.Controls.Add(MakeTile(Utils.T("Multi-Host Fleet && Sync", "Quản lý Đa máy chủ (Fleet)"), (_, _) => ShowFleet()), 2, 2);
-
-            tlpActions.Controls.Add(MakeTile(Utils.T("Settings...", "Cài đặt..."), (_, _) => ShowSettings()), 0, 3);
-            tlpActions.Controls.Add(MakeTile(Utils.T("Minimize to System Tray", "Thu gọn xuống khay hệ thống"), (_, _) => Hide()), 1, 3);
-            tlpActions.Controls.Add(MakeTile(Utils.T("Exit LinuxFW Controller", "Thoát hoàn toàn"), async (_, _) => await ExitApplicationAsync()), 2, 3);
+            tlpActions.Controls.Add(MakeTile(Utils.T("Settings...", "Cài đặt..."), (_, _) => ShowSettings()), 2, 2);
             grpActions.Controls.Add(tlpActions);
 
-            var lblFoot = new LinkLabel { Text = Utils.T($"Portable Data: {AppPaths.DataPath}", $"Dữ liệu Portable: {AppPaths.DataPath}"), Location = new Point(12, 550), Size = new Size(310, 20), Anchor = AnchorStyles.Bottom | AnchorStyles.Left | AnchorStyles.Right, AutoEllipsis = true };
+            var lblFoot = new LinkLabel { Text = Utils.T("Portable Data...", "Dữ liệu Portable..."), Location = new Point(12, 500), Size = new Size(135, 20), Anchor = AnchorStyles.Bottom | AnchorStyles.Left, AutoEllipsis = true };
             lblFoot.LinkClicked += (_, _) =>
             {
                 try { System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo(AppPaths.DataPath) { UseShellExecute = true }); } catch { }
             };
-            var lnkWizard = new LinkLabel
-            {
-                Text = Utils.T("Startup Wizard...", "Wizard mở cổng..."),
-                Location = new Point(328, 550),
-                Size = new Size(124, 20),
-                TextAlign = ContentAlignment.TopRight,
-                Anchor = AnchorStyles.Bottom | AnchorStyles.Right,
-                AutoEllipsis = true
-            };
-            lnkWizard.LinkClicked += async (_, _) =>
-            {
-                if (Ssh.IsConnected && Ssh.IsAgentInstalled) { await RunStartupWizardAsync(this); await RefreshDashboardAsync(); }
-                else MessageBox.Show(this, Utils.T("Connect via SSH to a host with linuxfw installed first.", "Hãy kết nối SSH tới máy chủ đã cài linuxfw trước."), "LinuxFW Controller");
-            };
-            var lnkDefaultPorts = new LinkLabel
-            {
-                Text = Utils.T("Default Ports Note...", "Ghi chú cổng mặc định..."),
-                Location = new Point(458, 550),
-                Size = new Size(160, 20),
-                TextAlign = ContentAlignment.TopRight,
-                Anchor = AnchorStyles.Bottom | AnchorStyles.Right,
-                AutoEllipsis = true
-            };
-            lnkDefaultPorts.LinkClicked += (_, _) => LinuxFwManagerForm.ShowDefaultPortsGuide(this, Config, Config.GetActiveHost()?.ProtectedSshPort ?? 22);
-            pbBusy = new ProgressBar { Location = new Point(624, 551), Size = new Size(160, 16), Style = ProgressBarStyle.Marquee, MarqueeAnimationSpeed = 28, Visible = false, Anchor = AnchorStyles.Bottom | AnchorStyles.Right };
-            Controls.AddRange(new Control[] { grpHost, grpMode, grpActions, lblFoot, lnkWizard, lnkDefaultPorts, pbBusy });
+            var lnkFleet = new LinkLabel { Text = Utils.T("Fleet Sync...", "Đa máy chủ..."), Location = new Point(155, 500), Size = new Size(110, 20), Anchor = AnchorStyles.Bottom | AnchorStyles.Left, AutoEllipsis = true };
+            lnkFleet.LinkClicked += (_, _) => ShowFleet();
+            var lnkWizard = new LinkLabel { Text = Utils.T("Startup Wizard...", "Wizard cổng..."), Location = new Point(275, 500), Size = new Size(115, 20), Anchor = AnchorStyles.Bottom | AnchorStyles.Left, AutoEllipsis = true };
+            lnkWizard.LinkClicked += async (_, _) => { if (Ssh.IsConnected && Ssh.IsAgentInstalled) { await RunStartupWizardAsync(this); await RefreshDashboardAsync(); } else MessageBox.Show(this, Utils.T("Connect via SSH to a host with linuxfw installed first.", "Hãy kết nối SSH tới máy chủ đã cài linuxfw trước."), "LinuxFW Controller"); };
+            var lnkPorts = new LinkLabel { Text = Utils.T("Default Ports...", "Cổng mặc định..."), Location = new Point(400, 500), Size = new Size(120, 20), Anchor = AnchorStyles.Bottom | AnchorStyles.Left, AutoEllipsis = true };
+            lnkPorts.LinkClicked += (_, _) => LinuxFwManagerForm.ShowDefaultPortsGuide(this, Config, Config.GetActiveHost()?.ProtectedSshPort ?? 22);
+            pbBusy = new ProgressBar { Location = new Point(628, 501), Size = new Size(164, 16), Style = ProgressBarStyle.Marquee, MarqueeAnimationSpeed = 28, Visible = false, Anchor = AnchorStyles.Bottom | AnchorStyles.Right };
+            Controls.AddRange(new Control[] { grpHost, grpMode, grpActions, lblFoot, lnkFleet, lnkWizard, lnkPorts, pbBusy });
 
             TrayMenu = new ContextMenuStrip();
             TrayMenu.Items.Add(Utils.T("Open Dashboard", "Mở Bảng điều khiển"), null, (_, _) => { Show(); WindowState = FormWindowState.Normal; Activate(); });
@@ -256,6 +230,7 @@ namespace LinuxFWController
             trayUninstall = (ToolStripMenuItem)TrayMenu.Items.Add(Utils.T("Uninstall linuxfw on Linux...", "Gỡ linuxfw khỏi Linux..."), null, async (_, _) => await UninstallAgentAsync());
             TrayMenu.Items.Add(new ToolStripSeparator());
             trayMgrLinuxFw = (ToolStripMenuItem)TrayMenu.Items.Add(Utils.T("LinuxFW Manager...", "Quản lý LinuxFW..."), null, (_, _) => ShowRulesManager());
+            trayMgrLan = (ToolStripMenuItem)TrayMenu.Items.Add(Utils.T("LAN Network Manager...", "Quản lý Mạng LAN..."), null, (_, _) => ShowLanManager());
             trayMgrUfw = (ToolStripMenuItem)TrayMenu.Items.Add(Utils.T("UFW Firewall Manager...", "Quản lý UFW (Riêng)..."), null, (_, _) => ShowUfwManager());
             trayMgrFwd = (ToolStripMenuItem)TrayMenu.Items.Add(Utils.T("firewalld Manager...", "Quản lý firewalld (Riêng)..."), null, (_, _) => ShowFirewalldManager());
             TrayMenu.Items.Add(new ToolStripSeparator());
@@ -291,8 +266,8 @@ namespace LinuxFWController
             Utils.ApplyTheme(this, cfg);
             DefaultModeBtnBackColor = btnModeNormal.BackColor;
             UiTips.SetToolTip(btnModeNormal, Utils.T(
-                "Strict Default-Deny (TinyWall Style): Blocks unmatched Inbound, Outbound, AND LAN traffic by default.\nProtected SSH Port always stays open; choose optional ports/services in Startup Ports Wizard.",
-                "Chặn mặc định kiểu TinyWall: Chặn cả Chiều Vào, Chiều Ra và mạng LAN khi chưa có rule.\nLuôn giữ mở cổng SSH bảo vệ; các cổng/dịch vụ khác bật qua Wizard mở cổng mặc định."));
+                "Strict Default-Deny: Blocks unmatched Inbound, Outbound, AND LAN traffic by default.\nProtected SSH Port always stays open; choose optional ports/services in Startup Ports Wizard.",
+                "Chặn mặc định (Strict): Chặn cả Chiều Vào, Chiều Ra và mạng LAN khi chưa có rule.\nLuôn giữ mở cổng SSH bảo vệ; các cổng/dịch vụ khác bật qua Wizard mở cổng mặc định."));
             UiTips.SetToolTip(btnModeLanOnly, Utils.T("Allow local LAN traffic only; block public Internet IN and OUT.", "Chỉ cho phép mạng LAN nội bộ, chặn Internet cả 2 chiều."));
             UiTips.SetToolTip(btnModeBlockAll, Utils.T("Emergency block all IN & OUT traffic (keeps Protected SSH Port open).", "Khẩn cấp: chặn toàn bộ Vào & Ra (chỉ giữ cổng SSH)."));
             UiTips.SetToolTip(btnModeAllowOut, Utils.T("Allow all Outbound app traffic; filter Inbound strictly by rules.", "Mở toàn bộ Chiều Ra, chỉ chặn/mở Chiều Vào theo rule."));
@@ -377,25 +352,32 @@ namespace LinuxFWController
             btnLearn.Enabled = hasAgent;
             btnSnooze.Enabled = hasAgent;
             btnTileLinuxFw.Enabled = connected;
-            btnTileUfw.Enabled = connected;
-            btnTileFwd.Enabled = connected;
+            btnTileLan.Enabled = connected;
+            btnTileNativeFw.Enabled = connected;
             btnTileConnections.Enabled = connected;
             btnTileHistory.Enabled = !connected || hasAgent;
             btnTileSchedules.Enabled = hasAgent;
 
             if (!connected)
             {
-                btnTileUfw.Text = Utils.T("UFW Firewall Manager", "Quản lý UFW (Riêng)");
-                btnTileFwd.Text = Utils.T("firewalld Manager", "Quản lý firewalld (Riêng)");
+                btnConnToggle.Text = Utils.T("Connect SSH", "Kết nối SSH");
+                btnTileLan.Text = Utils.T("LAN Network Manager", "Quản lý Mạng LAN");
+                btnTileNativeFw.Text = Utils.T("Native Firewall (UFW / FWD)", "Tường lửa gốc (UFW / FWD)");
             }
             else
             {
-                btnTileUfw.Text = st!.UfwInstalled
-                    ? Utils.T("UFW Manager [Installed]", "Quản lý UFW [Đã cài]")
-                    : Utils.T("UFW Manager [Not installed]", "Quản lý UFW [Chưa cài]");
-                btnTileFwd.Text = st.FirewalldInstalled
-                    ? Utils.T("firewalld Manager [Installed]", "Quản lý firewalld [Đã cài]")
-                    : Utils.T("firewalld Manager [Not installed]", "Quản lý firewalld [Chưa cài]");
+                btnConnToggle.Text = Utils.T("Disconnect SSH", "Ngắt SSH");
+                btnTileLan.Text = hasAgent
+                    ? (st!.Config.AllowLocalSubnet ? Utils.T("LAN Manager [OPEN]", "Quản lý Mạng LAN [MỞ]") : Utils.T("LAN Manager [BLOCKED]", "Quản lý Mạng LAN [CHẶN]"))
+                    : Utils.T("LAN Network Manager", "Quản lý Mạng LAN");
+                if (st!.UfwInstalled && st.FirewalldInstalled)
+                    btnTileNativeFw.Text = Utils.T("UFW / firewalld Manager...", "Quản lý UFW / firewalld...");
+                else if (st.UfwInstalled)
+                    btnTileNativeFw.Text = Utils.T("UFW Firewall Manager", "Quản lý UFW");
+                else if (st.FirewalldInstalled)
+                    btnTileNativeFw.Text = Utils.T("firewalld Manager", "Quản lý firewalld");
+                else
+                    btnTileNativeFw.Text = Utils.T("Install UFW / firewalld...", "Cài UFW / firewalld...");
             }
 
             trayModeNormal.Enabled = connected;
@@ -408,6 +390,7 @@ namespace LinuxFWController
             trayImportNative.Enabled = hasAgent;
             trayUninstall.Enabled = hasAgent;
             trayMgrLinuxFw.Enabled = connected;
+            trayMgrLan.Enabled = connected;
             trayMgrUfw.Enabled = connected;
             trayMgrFwd.Enabled = connected;
             trayConnections.Enabled = connected;
@@ -625,7 +608,7 @@ namespace LinuxFWController
             if (host == null) { AddHost(); host = Config.GetActiveHost(); }
             if (host == null) return;
 
-            btnConnect.Enabled = false;
+            btnConnToggle.Enabled = false;
             SetBusy(true);
             lblConnBadge.Text = Utils.T("Connecting SSH...", "Đang kết nối SSH...");
             try
@@ -652,7 +635,7 @@ namespace LinuxFWController
                 {
                     AppConfigStore.Save(Config);
                 }
-                btnDisconnect.Enabled = true; btnDeployAgent.Enabled = true;
+                btnConnToggle.Text = Utils.T("Disconnect SSH", "Ngắt SSH"); btnDeployAgent.Enabled = true;
                 lblConnBadge.Text = Utils.T($"Connected: {host.Host}", $"Đã kết nối: {host.Host}");
 
                 bool installed = await Ssh.IsAgentInstalledAsync();
@@ -693,7 +676,7 @@ namespace LinuxFWController
                 if (Config.HistoryRetentionDays > 0) RemoteHistoryStore.PruneOlderThanDays(host.Id, Config.HistoryRetentionDays);
             }
             catch (Exception ex) { lblConnBadge.Text = "Connection failed"; MessageBox.Show(this, ex.Message, "LinuxFW Controller", MessageBoxButtons.OK, MessageBoxIcon.Error); }
-            finally { SetBusy(false); if (!IsDisposed) btnConnect.Enabled = !Ssh.IsConnected; }
+            finally { SetBusy(false); if (!IsDisposed) { btnConnToggle.Enabled = true; btnConnToggle.Text = Ssh.IsConnected ? Utils.T("Disconnect SSH", "Ngắt SSH") : Utils.T("Connect SSH", "Kết nối SSH"); } }
         }
 
         private async Task DeployAgentAsync()
@@ -941,7 +924,7 @@ namespace LinuxFWController
             PendingAlertQueue.Clear();
             UpdateSnoozeUi();
             Ssh.Disconnect(); SeenLogIds.Clear(); SeenLogOrder.Clear(); PromptCooldownUtc.Clear();
-            btnConnect.Enabled = true; btnDisconnect.Enabled = false; btnDeployAgent.Enabled = false; btnUninstallAgent.Enabled = false;
+            btnConnToggle.Enabled = true; btnConnToggle.Text = Utils.T("Connect SSH", "Kết nối SSH"); btnDeployAgent.Enabled = false; btnUninstallAgent.Enabled = false;
             lblConnBadge.Text = Utils.T("Status: Disconnected", "Trạng thái: Chưa kết nối");
             lblServerMeta.Text = string.Empty;
             lblModeState.Text = Utils.T("LinuxFW: Disconnected", "LinuxFW: Chưa kết nối");
@@ -1271,6 +1254,30 @@ namespace LinuxFWController
             OpenConnForm.Show(this);
         }
         internal void ShowRulesManager(int tab = 0, Form? owner = null) { using var f = new LinuxFwManagerForm(this, Config, Ssh, tab); f.ShowDialog(owner ?? this); if (Ssh.IsConnected) _ = RefreshDashboardAsync(); }
+        internal void ShowLanManager(Form? owner = null) { using var f = new LanManagerForm(this, Config, Ssh); f.ShowDialog(owner ?? this); if (Ssh.IsConnected) _ = RefreshDashboardAsync(); }
+        internal async Task OpenSmartNativeManagerAsync()
+        {
+            if (!Ssh.IsConnected) return;
+            try
+            {
+                var st = await Ssh.GetStatusAsync();
+                if (!st.UfwInstalled && !st.FirewalldInstalled)
+                {
+                    await PromptAndSetupNativeFirewallAsync(st);
+                    st = await Ssh.GetStatusAsync();
+                }
+                if (st.UfwInstalled && st.FirewalldInstalled)
+                {
+                    var menu = new ContextMenuStrip();
+                    menu.Items.Add(Utils.T("Open UFW Manager...", "Mở Quản lý UFW..."), null, (_, _) => ShowUfwManager());
+                    menu.Items.Add(Utils.T("Open firewalld Manager...", "Mở Quản lý firewalld..."), null, (_, _) => ShowFirewalldManager());
+                    menu.Show(btnTileNativeFw, new Point(0, btnTileNativeFw.Height));
+                }
+                else if (st.FirewalldInstalled) ShowFirewalldManager();
+                else if (st.UfwInstalled) ShowUfwManager();
+            }
+            catch (Exception ex) { if (!IsDisposed && !Disposing) MessageBox.Show(this, ex.Message, "LinuxFW Controller"); }
+        }
         internal void ShowUfwManager() { using var f = new UfwManagerForm(Config, Ssh, AgentInstalled); f.ShowDialog(this); if (Ssh.IsConnected) _ = RefreshDashboardAsync(); }
         internal void ShowFirewalldManager() { using var f = new FirewalldManagerForm(Config, Ssh, AgentInstalled); f.ShowDialog(this); if (Ssh.IsConnected) _ = RefreshDashboardAsync(); }
         internal void ShowHistory()

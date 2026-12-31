@@ -183,7 +183,7 @@ namespace LinuxFWController
             ResultOptions = initial;
             SshPort = sshPort;
 
-            this.Text = Utils.T("LinuxFW Startup Firewall Wizard (TinyWall Style)", "Thiết lập Cổng & Mạng mặc định khi bật LinuxFW");
+            this.Text = Utils.T("LinuxFW Startup Firewall Wizard", "Thiết lập Cổng & Mạng mặc định khi bật LinuxFW");
             this.Icon = AppIcons.ShieldBlue;
             this.FormBorderStyle = FormBorderStyle.FixedDialog;
             this.MaximizeBox = false;
@@ -195,7 +195,7 @@ namespace LinuxFWController
             {
                 Text = Utils.T(
                     $"Default-Deny Mode: LinuxFW blocks unmatched Inbound & Outbound traffic (including LAN by default), while Protected SSH Port {sshPort}/tcp stays safe.\nChoose which default ports and essential services to open now:",
-                    $"Chế độ Chặn mặc định (TinyWall): LinuxFW chặn toàn bộ Vào & Ra chưa có rule (kể cả LAN mặc định TẮT), riêng cổng SSH {sshPort}/tcp luôn được bảo vệ.\nChọn các cổng / dịch vụ mặc định bạn muốn mở ngay:"),
+                    $"Chế độ Chặn mặc định (Strict): LinuxFW chặn toàn bộ Vào & Ra chưa có rule (kể cả LAN mặc định TẮT), riêng cổng SSH {sshPort}/tcp luôn được bảo vệ.\nChọn các cổng / dịch vụ mặc định bạn muốn mở ngay:"),
                 Location = new Point(14, 12),
                 Size = new Size(592, 42)
             };
@@ -260,7 +260,7 @@ namespace LinuxFWController
 
             lblLiveSummary = new Label { Location = new Point(14, 494), Size = new Size(592, 20), AutoEllipsis = true };
 
-            var btnStrict = new Button { Text = Utils.T("TinyWall Strict", "Siêu chặt (TinyWall)"), Location = new Point(14, 522), Size = new Size(138, 30) };
+            var btnStrict = new Button { Text = Utils.T("Strict Default-Deny", "Siêu chặt (Chỉ SSH)"), Location = new Point(14, 522), Size = new Size(138, 30) };
             btnStrict.Click += (_, _) =>
             {
                 chkAllowLan.Checked = false;

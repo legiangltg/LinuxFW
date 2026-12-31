@@ -140,11 +140,7 @@ namespace LinuxFWController
             {
                 MakeBtn(Utils.T("Add App / Service...", "Thêm App / Dịch vụ..."), AppIcons.AddBitmap, AsyncAct(AddAppAsync)),
                 MakeBtn(Utils.T("Edit...", "Sửa..."), AppIcons.EditBitmap, AsyncAct(EditSelectedAppAsync)),
-                MakeBtn(Utils.T("⬇ Allow IN", "⬇ Mở Chiều Vào"), AppIcons.AddBitmap, AsyncAct(() => SetSelectedAppDirectionRuleAsync("In", "Allow"))),
-                MakeBtn(Utils.T("⬇ Block IN", "⬇ Chặn Chiều Vào"), AppIcons.RemoveBitmap, AsyncAct(() => SetSelectedAppDirectionRuleAsync("In", "Block"))),
-                MakeBtn(Utils.T("⬆ Allow OUT", "⬆ Mở Chiều Ra"), AppIcons.AddBitmap, AsyncAct(() => SetSelectedAppDirectionRuleAsync("Out", "Allow"))),
-                MakeBtn(Utils.T("⬆ Block OUT", "⬆ Chặn Chiều Ra"), AppIcons.RemoveBitmap, AsyncAct(() => SetSelectedAppDirectionRuleAsync("Out", "Block"))),
-                MakeBtn(Utils.T("Hard Block (IN+OUT)", "Chặn cứng (Vào+Ra)"), AppIcons.RemoveBitmap, AsyncAct(() => SetSelectedAppPolicyAsync("HardBlock"))),
+                MakeDropBtn(Utils.T("Quick Actions ▾", "Thao tác nhanh ▾"), null, ctxApps),
                 MakeBtn(Utils.T("On / Off", "Bật / Tắt"), null, AsyncAct(ToggleSelectedAppAsync)),
                 MakeBtn(Utils.T("Delete", "Xóa"), AppIcons.RemoveBitmap, AsyncAct(DeleteSelectedAppsAsync))
             }));
@@ -170,16 +166,18 @@ namespace LinuxFWController
             ctxPorts.Items.Add(new ToolStripSeparator());
             ctxPorts.Items.Add(Utils.T("Delete Selected", "Xóa đã chọn"), AppIcons.RemoveBitmap, AsyncAct(RemoveBlockedPortAsync));
             lvPorts.ContextMenuStrip = ctxPorts;
+            var ctxAddPort = new ContextMenuStrip();
+            ctxAddPort.Items.Add(Utils.T("⬇ Allow Port (IN)...", "⬇ Mở Cổng Vào (IN)..."), AppIcons.AddBitmap, AsyncAct(() => AddGlobalPortRuleAsync("Allow", "In")));
+            ctxAddPort.Items.Add(Utils.T("⬇ Block Port (IN)...", "⬇ Chặn Cổng Vào (IN)..."), AppIcons.RemoveBitmap, AsyncAct(() => AddGlobalPortRuleAsync("Block", "In")));
+            ctxAddPort.Items.Add(Utils.T("⬆ Allow Port (OUT)...", "⬆ Mở Cổng Ra (OUT)..."), AppIcons.AddBitmap, AsyncAct(() => AddGlobalPortRuleAsync("Allow", "Out")));
+            ctxAddPort.Items.Add(Utils.T("⬆ Block Port (OUT)...", "⬆ Chặn Cổng Ra (OUT)..."), AppIcons.RemoveBitmap, AsyncAct(() => AddGlobalPortRuleAsync("Block", "Out")));
             tpPorts.Controls.Add(BuildTab(lvPorts, new[]
             {
-                MakeBtn(Utils.T("⬇ Allow Port (IN)...", "⬇ Mở Cổng Vào (IN)..."), AppIcons.AddBitmap, AsyncAct(() => AddGlobalPortRuleAsync("Allow", "In"))),
-                MakeBtn(Utils.T("⬇ Block Port (IN)...", "⬇ Chặn Cổng Vào (IN)..."), AppIcons.RemoveBitmap, AsyncAct(() => AddGlobalPortRuleAsync("Block", "In"))),
-                MakeBtn(Utils.T("⬆ Allow Port (OUT)...", "⬆ Mở Cổng Ra (OUT)..."), AppIcons.AddBitmap, AsyncAct(() => AddGlobalPortRuleAsync("Allow", "Out"))),
-                MakeBtn(Utils.T("⬆ Block Port (OUT)...", "⬆ Chặn Cổng Ra (OUT)..."), AppIcons.RemoveBitmap, AsyncAct(() => AddGlobalPortRuleAsync("Block", "Out"))),
+                MakeDropBtn(Utils.T("Add Port Rule ▾", "Thêm Cổng ▾"), AppIcons.AddBitmap, ctxAddPort),
                 MakeBtn(Utils.T("Edit...", "Sửa..."), AppIcons.EditBitmap, AsyncAct(EditSelectedPortRuleAsync)),
                 MakeBtn(Utils.T("Toggle Allow/Block", "Đổi Mở/Chặn"), null, AsyncAct(TogglePortRuleActionAsync)),
                 MakeBtn(Utils.T("On / Off", "Bật / Tắt"), null, AsyncAct(TogglePortRuleEnabledAsync)),
-                MakeBtn(Utils.T("Delete Selected", "Xóa đã chọn"), AppIcons.RemoveBitmap, AsyncAct(RemoveBlockedPortAsync)),
+                MakeBtn(Utils.T("Delete", "Xóa"), AppIcons.RemoveBitmap, AsyncAct(RemoveBlockedPortAsync)),
                 MakeBtn(Utils.T("Import UFW / FWD", "Nhập từ UFW / FWD"), AppIcons.RefreshBitmap, AsyncAct(ImportNativeAsync))
             }));
 
@@ -198,17 +196,21 @@ namespace LinuxFWController
             ctxIps.Items.Add(new ToolStripSeparator());
             ctxIps.Items.Add(Utils.T("Delete Selected", "Xóa quy tắc chọn"), AppIcons.RemoveBitmap, AsyncAct(DeleteSelectedIpsAsync));
             lvIps.ContextMenuStrip = ctxIps;
+            var ctxAddIp = new ContextMenuStrip();
+            ctxAddIp.Items.Add(Utils.T("⬇ Block IP (IN)...", "⬇ Chặn IP Vào (IN)..."), AppIcons.RemoveBitmap, AsyncAct(() => AddLanRuleAsync("Block", "Default")));
+            ctxAddIp.Items.Add(Utils.T("⬇ Allow IP (IN)...", "⬇ Mở IP Vào (IN)..."), AppIcons.AddBitmap, AsyncAct(() => AddLanRuleAsync("Allow", "Default")));
+            ctxAddIp.Items.Add(Utils.T("⬆ Block IP (OUT)...", "⬆ Chặn IP Ra (OUT)..."), AppIcons.RemoveBitmap, AsyncAct(() => AddLanRuleAsync("Default", "Block")));
+            ctxAddIp.Items.Add(Utils.T("⬆ Allow IP (OUT)...", "⬆ Mở IP Ra (OUT)..."), AppIcons.AddBitmap, AsyncAct(() => AddLanRuleAsync("Default", "Allow")));
+            ctxAddIp.Items.Add(new ToolStripSeparator());
+            ctxAddIp.Items.Add(Utils.T("Country GeoIP...", "Quốc gia (GeoIP)..."), AppIcons.InfoBitmap, AsyncAct(AddGeoIpCountryAsync));
+            ctxAddIp.Items.Add(Utils.T("Toggle LAN Auto-Allow", "Bật/Tắt Tự mở LAN"), null, AsyncAct(async () => { if (!RequireAgentForFeature("Tự mở mạng LAN", "LAN Auto-Allow")) return; CurrentStatus.Config.AllowLocalSubnet = !CurrentStatus.Config.AllowLocalSubnet; await SaveConfigAsync(); }));
             tpIps.Controls.Add(BuildTab(lvIps, new[]
             {
-                MakeBtn(Utils.T("⬇ Block IP (IN)...", "⬇ Chặn IP Vào (IN)..."), AppIcons.RemoveBitmap, AsyncAct(() => AddLanRuleAsync("Block", "Default"))),
-                MakeBtn(Utils.T("⬇ Allow IP (IN)...", "⬇ Mở IP Vào (IN)..."), AppIcons.AddBitmap, AsyncAct(() => AddLanRuleAsync("Allow", "Default"))),
-                MakeBtn(Utils.T("⬆ Block IP (OUT)...", "⬆ Chặn IP Ra (OUT)..."), AppIcons.RemoveBitmap, AsyncAct(() => AddLanRuleAsync("Default", "Block"))),
-                MakeBtn(Utils.T("⬆ Allow IP (OUT)...", "⬆ Mở IP Ra (OUT)..."), AppIcons.AddBitmap, AsyncAct(() => AddLanRuleAsync("Default", "Allow"))),
+                MakeDropBtn(Utils.T("Add IP / GeoIP ▾", "Thêm IP / GeoIP ▾"), AppIcons.AddBitmap, ctxAddIp),
                 MakeBtn(Utils.T("Edit...", "Sửa..."), AppIcons.EditBitmap, AsyncAct(EditSelectedIpRuleAsync)),
                 MakeBtn(Utils.T("On / Off", "Bật / Tắt"), null, AsyncAct(ToggleIpRuleEnabledAsync)),
-                MakeBtn(Utils.T("Country GeoIP...", "Quốc gia (GeoIP)..."), AppIcons.InfoBitmap, AsyncAct(AddGeoIpCountryAsync)),
-                MakeBtn(Utils.T("LAN Auto-Allow", "Tự mở LAN"), null, AsyncAct(async () => { if (!RequireAgentForFeature("Tự mở mạng LAN", "LAN Auto-Allow")) return; CurrentStatus.Config.AllowLocalSubnet = !CurrentStatus.Config.AllowLocalSubnet; await SaveConfigAsync(); })),
-                MakeBtn(Utils.T("Delete Selected", "Xóa đã chọn"), AppIcons.RemoveBitmap, AsyncAct(DeleteSelectedIpsAsync))
+                MakeBtn(Utils.T("LAN Network Manager...", "Quản lý Mạng LAN..."), null, AsyncAct(async () => { HostCtrl.ShowLanManager(this); await ReloadAsync(); })),
+                MakeBtn(Utils.T("Delete", "Xóa"), AppIcons.RemoveBitmap, AsyncAct(DeleteSelectedIpsAsync))
             }));
 
             // Tab 4: Domains (Outbound DNS)
@@ -265,17 +267,21 @@ namespace LinuxFWController
             ctxDoc.Items.Add(Utils.T("Container Isolate: Block All Traffic", "Cô lập Container: Chặn toàn bộ (BlockAll)"), AppIcons.ShieldRedBitmap, AsyncAct(() => ApplyDockerContainerPolicyAsync("BlockAll")));
             ctxDoc.Items.Add(Utils.T("Container Outbound: Allow All / Clear Rule", "Container Chiều Ra: Mở lại / Xóa luật Container"), AppIcons.AddBitmap, AsyncAct(() => ApplyDockerContainerPolicyAsync("Clear")));
             lvDocker.ContextMenuStrip = ctxDoc;
+            var ctxDocHost = new ContextMenuStrip();
+            ctxDocHost.Items.Add(Utils.T("Allow Host Port (Anywhere)", "Mở Cổng Host (Tất cả)"), AppIcons.AddBitmap, AsyncAct(() => ApplyDockerPortPolicyAsync("AllowAll")));
+            ctxDocHost.Items.Add(Utils.T("Allow LAN Only (Block Internet)", "Cổng Host: Chỉ LAN"), null, AsyncAct(() => ApplyDockerPortPolicyAsync("LanOnly")));
+            ctxDocHost.Items.Add(Utils.T("Block Host Port (Prerouting)", "Chặn Cổng Host"), AppIcons.RemoveBitmap, AsyncAct(() => ApplyDockerPortPolicyAsync("Block")));
+            var ctxDocOut = new ContextMenuStrip();
+            ctxDocOut.Items.Add(Utils.T("Block Container Net (Keep LAN)", "Chặn Container ra Net (Giữ LAN)"), AppIcons.RemoveBitmap, AsyncAct(() => ApplyDockerContainerPolicyAsync("BlockInternet")));
+            ctxDocOut.Items.Add(Utils.T("Isolate Container (BlockAll)", "Cô lập Container (BlockAll)"), AppIcons.ShieldRedBitmap, AsyncAct(() => ApplyDockerContainerPolicyAsync("BlockAll")));
+            ctxDocOut.Items.Add(Utils.T("Clear Container Rule (Allow)", "Mở Container / Xóa luật"), AppIcons.AddBitmap, AsyncAct(() => ApplyDockerContainerPolicyAsync("Clear")));
             tpDocker.Controls.Add(BuildTab(lvDocker, new[]
             {
-                MakeBtn(Utils.T("Allow Host Port", "Mở Cổng Host"), AppIcons.AddBitmap, AsyncAct(() => ApplyDockerPortPolicyAsync("AllowAll"))),
-                MakeBtn(Utils.T("Allow LAN Only", "Cổng Host: Chỉ LAN"), null, AsyncAct(() => ApplyDockerPortPolicyAsync("LanOnly"))),
-                MakeBtn(Utils.T("Block Host Port", "Chặn Cổng Host"), AppIcons.RemoveBitmap, AsyncAct(() => ApplyDockerPortPolicyAsync("Block"))),
-                MakeBtn(Utils.T("Block Container Net", "Chặn Container ra Net"), AppIcons.RemoveBitmap, AsyncAct(() => ApplyDockerContainerPolicyAsync("BlockInternet"))),
-                MakeBtn(Utils.T("Isolate Container", "Cô lập Container"), AppIcons.ShieldRedBitmap, AsyncAct(() => ApplyDockerContainerPolicyAsync("BlockAll"))),
-                MakeBtn(Utils.T("Clear Container Rule", "Mở Container / Xóa luật"), AppIcons.AddBitmap, AsyncAct(() => ApplyDockerContainerPolicyAsync("Clear"))),
+                MakeDropBtn(Utils.T("Host Port Policy ▾", "Cổng Host ▾"), AppIcons.EditBitmap, ctxDocHost),
+                MakeDropBtn(Utils.T("Container Outbound ▾", "Container Chiều Ra ▾"), AppIcons.EditBitmap, ctxDocOut),
                 MakeBtn(Utils.T("Bridge CIDR...", "Luật Subnet Bridge..."), null, AsyncAct(AddDockerBridgeRuleAsync)),
                 MakeBtn(Utils.T("Docker Default Policy...", "Mặc định Docker ra Net..."), null, AsyncAct(CycleDockerDefaultPolicyAsync)),
-                MakeBtn(Utils.T("Refresh Docker", "Làm mới"), AppIcons.RefreshBitmap, AsyncAct(ReloadAsync))
+                MakeBtn(Utils.T("Refresh", "Làm mới"), AppIcons.RefreshBitmap, AsyncAct(ReloadAsync))
             }));
 
             // Tab 6: Network Interfaces
@@ -300,15 +306,18 @@ namespace LinuxFWController
             lvKernel.Columns.Add(Utils.T("Setting / Security Flag", "Tham số bảo mật"), 340);
             lvKernel.Columns.Add(Utils.T("Current Value", "Giá trị hiện tại"), 220);
             lvKernel.Columns.Add(Utils.T("Description", "Ý nghĩa"), 440);
+            var ctxSysSec = new ContextMenuStrip();
+            ctxSysSec.Items.Add(Utils.T("ICMP Ping Policy...", "Chế độ Ping (ICMP)..."), null, AsyncAct(CycleIcmpPingModeAsync));
+            ctxSysSec.Items.Add(Utils.T("Toggle Port Scan Protection", "Bật/Tắt chống quét cổng"), null, AsyncAct(async () => { if (!RequireAgentForFeature("Chống quét cổng", "Port Scan Protection")) return; CurrentStatus.Config.EnablePortScanProtect = !CurrentStatus.Config.EnablePortScanProtect; await SaveConfigAsync(); }));
+            ctxSysSec.Items.Add(Utils.T("Toggle Exe SHA-256 Hash Guard", "Bật/Tắt Hash Guard (SHA-256)"), null, AsyncAct(async () => { if (!RequireAgentForFeature("Hash Guard (SHA-256)", "Executable Hash Guard")) return; CurrentStatus.Config.EnableExeHashGuard = !CurrentStatus.Config.EnableExeHashGuard; await SaveConfigAsync(); }));
+            ctxSysSec.Items.Add(Utils.T("Toggle Raw Socket Block", "Bật/Tắt chặn Raw Socket"), null, AsyncAct(async () => { if (!RequireAgentForFeature("Chặn Raw Socket", "Raw Socket Block")) return; CurrentStatus.Config.EnableRawSocketBlock = !CurrentStatus.Config.EnableRawSocketBlock; await SaveConfigAsync(); }));
+            ctxSysSec.Items.Add(new ToolStripSeparator());
+            ctxSysSec.Items.Add(Utils.T("Set Protected SSH Port...", "Đổi cổng bảo vệ SSH..."), null, AsyncAct(ChangeProtectedSshPortAsync));
+            ctxSysSec.Items.Add(Utils.T("Toggle Blocklists", "Bật/Tắt Blocklists"), null, AsyncAct(async () => { CurrentStatus.Config.Blocklists.EnableBlocklists = !CurrentStatus.Config.Blocklists.EnableBlocklists; await SaveBlocklistAndHostsAsync(); }));
             tpSys.Controls.Add(BuildTab(lvSys: lvKernel, new[]
             {
-                MakeBtn(Utils.T("ICMP Ping Policy...", "Chế độ Ping (ICMP)..."), null, AsyncAct(CycleIcmpPingModeAsync)),
-                MakeBtn(Utils.T("Toggle Port Scan Protection", "Bật/Tắt chống quét cổng"), null, AsyncAct(async () => { if (!RequireAgentForFeature("Chống quét cổng", "Port Scan Protection")) return; CurrentStatus.Config.EnablePortScanProtect = !CurrentStatus.Config.EnablePortScanProtect; await SaveConfigAsync(); })),
-                MakeBtn(Utils.T("Toggle Exe SHA-256 Hash Guard", "Bật/Tắt Hash Guard (SHA-256)"), null, AsyncAct(async () => { if (!RequireAgentForFeature("Hash Guard (SHA-256)", "Executable Hash Guard")) return; CurrentStatus.Config.EnableExeHashGuard = !CurrentStatus.Config.EnableExeHashGuard; await SaveConfigAsync(); })),
-                MakeBtn(Utils.T("Toggle Raw Socket Block", "Bật/Tắt chặn Raw Socket"), null, AsyncAct(async () => { if (!RequireAgentForFeature("Chặn Raw Socket", "Raw Socket Block")) return; CurrentStatus.Config.EnableRawSocketBlock = !CurrentStatus.Config.EnableRawSocketBlock; await SaveConfigAsync(); })),
-                MakeBtn(Utils.T("Set Protected SSH Port...", "Đổi cổng bảo vệ SSH..."), null, AsyncAct(ChangeProtectedSshPortAsync)),
-                MakeBtn(Utils.T("Auto-Ban && Webhook...", "Auto-Ban && Cảnh báo Webhook..."), AppIcons.InfoBitmap, AsyncAct(EditSecurityAutomationAsync)),
-                MakeBtn(Utils.T("Toggle Blocklists", "Bật/Tắt Blocklists"), null, AsyncAct(async () => { CurrentStatus.Config.Blocklists.EnableBlocklists = !CurrentStatus.Config.Blocklists.EnableBlocklists; await SaveBlocklistAndHostsAsync(); })),
+                MakeDropBtn(Utils.T("Security Flags ▾", "Chính sách & Bảo mật ▾"), AppIcons.EditBitmap, ctxSysSec),
+                MakeBtn(Utils.T("Auto-Ban && Webhook...", "Auto-Ban && Webhook..."), AppIcons.InfoBitmap, AsyncAct(EditSecurityAutomationAsync)),
                 MakeBtn(Utils.T("Startup Ports Wizard...", "Wizard mở cổng mặc định..."), null, AsyncAct(async () => { if (await HostCtrl.RunStartupWizardAsync(this, CurrentStatus)) await ReloadAsync(); })),
                 MakeBtn(Utils.T("Default Ports Guide...", "Ghi chú cổng mặc định..."), AppIcons.InfoBitmap, (_, _) => ShowDefaultPortsGuide(this, Config, CurrentStatus.Config.ProtectedSshPort))
             }));
@@ -380,6 +389,10 @@ namespace LinuxFWController
             var b = new Button { Text = text, Height = 30, AutoSize = true, MinimumSize = new Size(95, 30), UseVisualStyleBackColor = true };
             if (img != null) { b.Image = img; b.TextImageRelation = TextImageRelation.ImageBeforeText; }
             b.Click += act; return b;
+        }
+        private static Button MakeDropBtn(string text, Image? img, ContextMenuStrip menu)
+        {
+            return MakeBtn(text, img, (s, _) => { if (s is Button btn) menu.Show(btn, new Point(0, btn.Height)); });
         }
         private static Panel BuildTab(ListView lvSys, Button[] btns)
         {
@@ -659,7 +672,7 @@ namespace LinuxFWController
             lvKernel.Items.Add(new ListViewItem(new[] { "Port Scan Protection", cfg.EnablePortScanProtect ? "Enabled (Blocking)" : "Disabled", Utils.T("Drop NULL/SYN-FIN/invalid scan packets", "Chặn gói dò quét cổng ở kernel nftables") }) { BackColor = cfg.EnablePortScanProtect ? redBg : grayBg });
             lvKernel.Items.Add(new ListViewItem(new[] { "Raw Socket / Non-TCP-UDP Block", cfg.EnableRawSocketBlock ? "Enabled (Blocking)" : "Disabled", Utils.T("Drop raw IP packets outside TCP/UDP/ICMP", "Chặn gói tầng raw ngoài TCP/UDP/ICMP") }) { BackColor = cfg.EnableRawSocketBlock ? redBg : grayBg });
             lvKernel.Items.Add(new ListViewItem(new[] { "Executable SHA-256 Hash Guard", cfg.EnableExeHashGuard ? "Enabled" : "Disabled", Utils.T("Verify binary integrity against rule", "Chặn nếu file binary bị thay đổi") }));
-            lvKernel.Items.Add(new ListViewItem(new[] { "AllowLocalSubnet (LAN)", cfg.AllowLocalSubnet ? Utils.T("Enabled (IN & OUT Allowed)", "Đang bật (Mở LAN Vào & Ra)") : Utils.T("Disabled (TinyWall Default: LAN Blocked)", "Đang tắt (Mặc định TinyWall: Chặn LAN)"), Utils.T("Control whether private LAN subnets are allowed by default (RFC1918/ULA/Link-Local)", "Bật/tắt quyền mở mạng LAN nội bộ mặc định cả Chiều Vào & Chiều Ra") }) { BackColor = cfg.AllowLocalSubnet ? Color.Empty : redBg });
+            lvKernel.Items.Add(new ListViewItem(new[] { "AllowLocalSubnet (LAN)", cfg.AllowLocalSubnet ? Utils.T("Enabled (IN & OUT Allowed)", "Đang bật (Mở LAN Vào & Ra)") : Utils.T("Disabled (Strict Default: LAN Blocked)", "Đang tắt (Mặc định chặn LAN)"), Utils.T("Control whether private LAN subnets are allowed by default (RFC1918/ULA/Link-Local)", "Bật/tắt quyền mở mạng LAN nội bộ mặc định cả Chiều Vào & Chiều Ra") }) { BackColor = cfg.AllowLocalSubnet ? Color.Empty : redBg });
             var activeSys = new List<string>();
             if (cfg.AppExceptions.Any(e => !e.Disabled && (e.Id == "sys-sshd" || e.Id == "sys-ssh-service"))) activeSys.Add("SSH");
             var dnsEx = cfg.AppExceptions.FirstOrDefault(e => !e.Disabled && e.Id == "sys-dns-resolved");
@@ -1585,7 +1598,7 @@ namespace LinuxFWController
                 ? $@"GHI CHÚ CÁC CỔNG MẶC ĐỊNH KHI BẬT LINUXFW (CHẾ ĐỘ NORMAL)
 ====================================================================
 
-1. CHẾ ĐỘ MẶC ĐỊNH CHẶN TOÀN BỘ KIỂU TINYWALL (STRICT DEFAULT-DENY):
+1. CHẾ ĐỘ MẶC ĐỊNH CHẶN TOÀN BỘ (STRICT DEFAULT-DENY):
   • SSH Bảo vệ (Anti-Lockout): TCP {sshPort} (Chiều Vào dport {sshPort} & Chiều Ra sport {sshPort})
   • sshd.service / ssh.service: Mở sẵn để giữ kết nối OpenSSH
   • Mạng LAN nội bộ (AllowLocalSubnet): TẮT mặc định — Chặn toàn bộ LAN Vào & Ra cho tới khi bạn tự bật hoặc mở trong Wizard.
@@ -1609,7 +1622,7 @@ namespace LinuxFWController
                 : $@"DEFAULT OPEN & BLOCKED PORTS WHEN ENABLING LINUXFW (NORMAL MODE)
 ====================================================================
 
-1. STRICT DEFAULT-DENY DEFAULTS (TINYWALL STYLE):
+1. STRICT DEFAULT-DENY DEFAULTS:
   • Protected SSH Port (Anti-Lockout): TCP {sshPort} (Inbound dport {sshPort} & Outbound reply sport {sshPort})
   • sshd.service / ssh.service: Pre-enabled for OpenSSH access
   • Local Network / LAN (AllowLocalSubnet): OFF by default — LAN IN & OUT blocked until explicitly enabled in the Startup Wizard or IP tab.

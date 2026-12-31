@@ -38,8 +38,12 @@ namespace LinuxFWController
         private readonly Label lblPreview, lblGeo;
         private readonly Button btnDismiss;
         private readonly CheckBox chkPinPopup;
+        private readonly GroupBox grpAdvanced;
+        private readonly Button btnToggleAdv;
+        private readonly Panel pnlFooter;
         private readonly System.Windows.Forms.Timer? CloseTimer;
         private int RemainingSec = 25;
+        private bool AdvancedExpanded;
 
         public PromptDecision Decision { get; private set; } = PromptDecision.Dismiss;
         public string CustomAction { get; private set; } = "Allow"; // Allow | Block
@@ -73,7 +77,7 @@ namespace LinuxFWController
             this.MaximizeBox = false; this.MinimizeBox = false;
             this.StartPosition = manualMode ? FormStartPosition.CenterParent : FormStartPosition.Manual;
             this.TopMost = !manualMode;
-            this.ClientSize = new Size(582, 428);
+            this.ClientSize = new Size(582, manualMode ? 430 : 244);
 
             if (!manualMode)
             {
@@ -172,14 +176,17 @@ namespace LinuxFWController
                 Close();
             };
 
-            var grp = new GroupBox
+            grpAdvanced = new GroupBox
             {
                 Text = isIn
                     ? Utils.T("Granular Inbound Rule (App / Source IP / Local Port)", "Quy tắc chi tiết Chiều Vào (App / IP nguồn / Cổng đích)")
                     : Utils.T("Granular Outbound Rule (App / Dest IP / Dest Port)", "Quy tắc chi tiết Chiều Ra (App / IP đích / Cổng đích)"),
-                Location = new Point(12, 172),
-                Size = new Size(558, 200)
+                Location = new Point(12, 174),
+                Size = new Size(558, 200),
+                Visible = manualMode
             };
+            AdvancedExpanded = manualMode;
+            var grp = grpAdvanced;
 
             grp.Controls.Add(new Label { Text = Utils.T("App Path / Target:", "Đường dẫn App:"), Location = new Point(12, 26), AutoSize = true });
             txtCustomTarget = new TextBox { Location = new Point(136, 23), Width = 408, Text = !string.IsNullOrEmpty(entry.ExePath) ? entry.ExePath : entry.ServiceUnit };
@@ -227,7 +234,23 @@ namespace LinuxFWController
             btnBlock.Click += (_, _) => Apply("Block");
             grp.Controls.AddRange(new Control[] { txtCustomTarget, cmbScope, cmbDirection, lblPort, cmbPort, lblPreview, btnAllow, btnBlock });
 
-            btnDismiss = new Button { Text = manualMode ? Utils.T("Close", "Đóng") : Utils.T($"Dismiss ({RemainingSec}s)", $"Đóng ({RemainingSec}s)"), Location = new Point(438, 384), Size = new Size(132, 30) };
+            pnlFooter = new Panel { Dock = DockStyle.Bottom, Height = 44 };
+            btnToggleAdv = new Button
+            {
+                Text = manualMode ? Utils.T("Advanced ▲", "Nâng cao ▲") : Utils.T("Advanced (IP/Port) ▼", "Tùy chọn nâng cao (IP/Port) ▼"),
+                Location = new Point(12, 7),
+                Size = new Size(192, 30),
+                Visible = !manualMode
+            };
+            btnToggleAdv.Click += (_, _) =>
+            {
+                AdvancedExpanded = !AdvancedExpanded;
+                grpAdvanced.Visible = AdvancedExpanded;
+                btnToggleAdv.Text = AdvancedExpanded ? Utils.T("Hide Advanced ▲", "Thu gọn nâng cao ▲") : Utils.T("Advanced (IP/Port) ▼", "Tùy chọn nâng cao (IP/Port) ▼");
+                this.ClientSize = new Size(582, AdvancedExpanded ? 430 : 244);
+            };
+
+            btnDismiss = new Button { Text = manualMode ? Utils.T("Close", "Đóng") : Utils.T($"Dismiss ({RemainingSec}s)", $"Đóng ({RemainingSec}s)"), Location = new Point(438, 7), Size = new Size(132, 30) };
             btnDismiss.Click += (_, _) => { Decision = PromptDecision.Dismiss; Close(); };
             this.CancelButton = btnDismiss;
 
@@ -237,17 +260,17 @@ namespace LinuxFWController
                 btnDismissAll = new Button
                 {
                     Text = Utils.T($"Dismiss All (+{queuedOthersCount})", $"Bỏ qua hết (+{queuedOthersCount})"),
-                    Location = new Point(282, 384),
-                    Size = new Size(148, 30)
+                    Location = new Point(304, 7),
+                    Size = new Size(128, 30)
                 };
                 btnDismissAll.Click += (_, _) => { Decision = PromptDecision.DismissAllQueued; Close(); };
-                Controls.Add(btnDismissAll);
+                pnlFooter.Controls.Add(btnDismissAll);
             }
 
             chkPinPopup = new CheckBox
             {
-                Text = Utils.T("Pin popup (Pause auto-close timer)", "Giữ popup (Tạm dừng đếm ngược)"),
-                Location = new Point(12, 389),
+                Text = Utils.T("Pin", "Giữ"),
+                Location = new Point(212, 12),
                 AutoSize = true,
                 Visible = !manualMode
             };
@@ -259,7 +282,8 @@ namespace LinuxFWController
                         : Utils.T($"Dismiss ({RemainingSec}s)", $"Đóng ({RemainingSec}s)");
             };
 
-            Controls.AddRange(new Control[] { pnlBanner, lblExe, lblCmd, lblEndp, lblGeo, btnAllowDir, btnAllow5, btnBlockDir, grp, chkPinPopup, btnDismiss });
+            pnlFooter.Controls.AddRange(new Control[] { btnToggleAdv, chkPinPopup, btnDismiss });
+            Controls.AddRange(new Control[] { pnlBanner, lblExe, lblCmd, lblEndp, lblGeo, btnAllowDir, btnAllow5, btnBlockDir, grp, pnlFooter });
 
             cmbScope.SelectedIndexChanged += (_, _) => UpdatePreview();
             cmbDirection.SelectedIndexChanged += (_, _) => UpdatePreview();

@@ -227,10 +227,10 @@ func TestAutoBanSafetyAndTimezoneScheduleAndRateLimit(t *testing.T) {
 	}
 }
 
-func TestStrictTinyWallDefaultsDenyLanAndUnpromptedPorts(t *testing.T) {
+func TestStrictDefaultDenyLanAndUnpromptedPorts(t *testing.T) {
 	cfg := DefaultConfig(22)
 	if cfg.AllowLocalSubnet {
-		t.Fatalf("expected AllowLocalSubnet=false by default (TinyWall strict default)")
+		t.Fatalf("expected AllowLocalSubnet=false by default (strict default)")
 	}
 	now := time.Now().UTC()
 	if Evaluate(cfg, model.PacketContext{Direction: model.DirIn, Protocol: "TCP", RemoteIP: "192.168.1.50", LocalPort: 8080}, now).Allow {

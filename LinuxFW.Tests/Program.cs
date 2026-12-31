@@ -462,9 +462,9 @@ namespace LinuxFW.Tests
             var defCfg = new AppConfig();
             Assert(defCfg.ConnectionsShowInbound && defCfg.ConnectionsShowOutbound, "AppConfig enables independent Inbound & Outbound connection filters by default");
 
-            // TinyWall strict default-deny & Startup Wizard helper tests
+            // Strict default-deny & Startup Wizard helper tests
             var strictSrv = new LinuxFwServerConfig();
-            Assert(!strictSrv.AllowLocalSubnet, "LinuxFwServerConfig defaults AllowLocalSubnet to false (TinyWall deny-LAN default)");
+            Assert(!strictSrv.AllowLocalSubnet, "LinuxFwServerConfig defaults AllowLocalSubnet to false (strict deny-LAN default)");
             Assert(defCfg.CompletedWizardHostIds != null, "AppConfig initializes CompletedWizardHostIds");
 
             var optDnsOnly = new InitialSetupOptions
@@ -506,6 +506,30 @@ namespace LinuxFW.Tests
             var parsedNullSnap = Utils.DeserializeJson(nullSlicesJson, new HostStatusSnapshot());
             var nullWizardOpts = InitialSetupHelper.ReadFromConfig(parsedNullSnap.Config);
             Assert(parsedNullSnap.Config.AppExceptions != null && parsedNullSnap.Config.LanRules != null && !nullWizardOpts.AllowSshDaemon, "Null JSON collections normalize cleanly without ArgumentNullException in ReadFromConfig");
+
+            // LAN Network Manager (subnets, ARP neighbors, special presets) tests
+            Assert(LanNetworkHelper.TryComputeNetworkCidr("172.16.10.54/24", out string net4, out bool v64) && net4 == "172.16.10.0/24" && !v64, "TryComputeNetworkCidr computes IPv4 subnet CIDR accurately");
+            Assert(LanNetworkHelper.TryComputeNetworkCidr("fd00:10::54/64", out string net6, out bool v66) && net6 == "fd00:10::/64" && v66, "TryComputeNetworkCidr computes IPv6 ULA subnet CIDR accurately");
+            var subnets = LanNetworkHelper.ExtractSubnets(new[]
+            {
+                new RemoteNetInterfaceInfo { Name = "lo", State = "UP", Addresses = "127.0.0.1/8 ::1/128" },
+                new RemoteNetInterfaceInfo { Name = "eth0", State = "UP", Addresses = "172.16.10.54/24 fe80::1/64" }
+            });
+            Assert(subnets.Count == 1 && subnets[0].NetworkCidr == "172.16.10.0/24", "ExtractSubnets filters loopback/link-local and computes LAN subnet");
+            string neighSample = "172.16.10.143 dev eth0 lladdr aa:bb:cc:dd:ee:01 REACHABLE\n127.0.0.1 dev lo lladdr 00:00:00:00:00:00 PERMANENT\nfe80::2 dev eth0 lladdr 11:22:33:44:55:66 STALE\n";
+            var devs = LanNetworkHelper.ParseIpNeighborsAndMerge(neighSample, new[]
+            {
+                new RemoteConnectionRow { RemoteAddress = "172.16.10.143", LocalPort = 10050, Protocol = "TCP", Direction = "In", Network = RemoteNetworkKind.Local, ProcessName = "zabbix_agentd" }
+            });
+            Assert(devs.Count == 1 && devs[0].IpAddress == "172.16.10.143" && devs[0].MacAddress == "aa:bb:cc:dd:ee:01" && devs[0].ActivePortsSummary.Contains("10050"), "ParseIpNeighborsAndMerge extracts LAN ARP neighbors and merges active ss ports");
+            var lanSrv = new LinuxFwServerConfig();
+            lanSrv.Blocklists.CustomBlockedPorts = BlocklistSyncHelper.DefaultMalwarePorts;
+            LanNetworkHelper.ApplySpecialPresets(lanSrv, new[] { "lan-special-smb", "lan-special-monitoring" }, 2222, enableLanOnlyPing: true);
+            string keptPorts = lanSrv.Blocklists.CustomBlockedPorts ?? string.Empty;
+            Assert(LanNetworkHelper.IsSpecialPresetEnabled(lanSrv, "lan-special-smb") && lanSrv.IcmpPingMode == "BlockInternet" && !keptPorts.Contains("445") && keptPorts.Contains("31337"), "ApplySpecialPresets creates LocalSubnet SMB/Monitoring rules, sets LAN-only Ping, and reconciles SMB ports from blocklist");
+            var lanNullBlk = new LinuxFwServerConfig();
+            LanNetworkHelper.ApplySpecialPresets(lanNullBlk, new[] { "lan-special-smb" }, 22, enableLanOnlyPing: false);
+            Assert(LanNetworkHelper.IsSpecialPresetEnabled(lanNullBlk, "lan-special-smb"), "ApplySpecialPresets handles null CustomBlockedPorts cleanly");
         }
     }
 }

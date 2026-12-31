@@ -62,54 +62,54 @@ namespace LinuxFWController
             ctx.Opening += (_, e) => { MenuOpen = true; if (list.SelectedItems.Count == 0) e.Cancel = true; };
             ctx.Closed += (_, _) => MenuOpen = false;
 
-            list = new ListView { Location = new Point(12, 42), Size = new Size(1256, 456), Anchor = AnchorStyles.Top | AnchorStyles.Bottom | AnchorStyles.Left | AnchorStyles.Right, View = View.Details, FullRowSelect = true, GridLines = true, HideSelection = false, MultiSelect = true, ContextMenuStrip = ctx };
+            list = new ListView { Location = new Point(12, 42), Size = new Size(1256, 482), Anchor = AnchorStyles.Top | AnchorStyles.Bottom | AnchorStyles.Left | AnchorStyles.Right, View = View.Details, FullRowSelect = true, GridLines = true, HideSelection = false, MultiSelect = true, ContextMenuStrip = ctx };
             list.Columns.Add(Utils.T("Process (PID)", "Tiến trình (PID)"), 145);
-            list.Columns.Add("CPU", 58);
-            list.Columns.Add("RAM", 74);
-            list.Columns.Add(Utils.T("TX Rate", "Gửi/s"), 76);
-            list.Columns.Add(Utils.T("RX Rate", "Nhận/s"), 76);
-            list.Columns.Add(Utils.T("Executable Path", "Đường dẫn App"), 195);
-            list.Columns.Add(Utils.T("Service Unit", "Dịch vụ systemd"), 115);
+            list.Columns.Add(Utils.T("Dir", "Chiều"), 58);
             list.Columns.Add(Utils.T("Proto", "Giao thức"), 86);
             list.Columns.Add(Utils.T("L.Port", "Cổng nguồn"), 64);
-            list.Columns.Add(Utils.T("Local IP", "IP nguồn"), 110);
-            list.Columns.Add(Utils.T("R.Port", "Cổng đích"), 64);
             list.Columns.Add(Utils.T("Remote IP", "IP đích"), 120);
-            list.Columns.Add(Utils.T("Network", "Mạng"), 68);
-            list.Columns.Add(Utils.T("Dir", "Chiều"), 58);
-            list.Columns.Add(Utils.T("State / Reason", "Trạng thái"), 130);
-            list.Columns.Add(Utils.T("User", "User"), 85);
-            list.Columns.Add(Utils.T("Command Line", "Dòng lệnh"), 195);
-            list.Columns.Add(Utils.T("Note", "Ghi chú"), 130);
+            list.Columns.Add(Utils.T("R.Port", "Cổng đích"), 64);
+            list.Columns.Add(Utils.T("Network", "Mạng"), 70);
+            list.Columns.Add(Utils.T("State / Reason", "Trạng thái"), 135);
+            list.Columns.Add("CPU", 58);
+            list.Columns.Add("RAM", 72);
+            list.Columns.Add(Utils.T("TX Rate", "Gửi/s"), 72);
+            list.Columns.Add(Utils.T("RX Rate", "Nhận/s"), 72);
+            list.Columns.Add(Utils.T("Local IP", "IP nguồn"), 112);
+            list.Columns.Add(Utils.T("Executable Path", "Đường dẫn App"), 190);
+            list.Columns.Add(Utils.T("Service Unit", "Dịch vụ systemd"), 115);
+            list.Columns.Add(Utils.T("User", "User"), 80);
+            list.Columns.Add(Utils.T("Command Line", "Dòng lệnh"), 185);
+            list.Columns.Add(Utils.T("Note", "Ghi chú"), 125);
             list.DoubleClick += (_, _) => EditNote();
             list.SelectedIndexChanged += (_, _) => UpdateSelectedDetail();
-            ListViewSortHelper.Attach(list, col => col switch { 1 or 8 or 10 => SortColumnKind.Numeric, 2 or 3 or 4 => SortColumnKind.ByteSize, 9 or 11 => SortColumnKind.IpAddress, _ => SortColumnKind.Text });
+            ListViewSortHelper.Attach(list, col => col switch { 3 or 5 or 8 => SortColumnKind.Numeric, 9 or 10 or 11 => SortColumnKind.ByteSize, 4 or 12 => SortColumnKind.IpAddress, _ => SortColumnKind.Text });
             Utils.SetDoubleBuffering(list, true);
 
-            txtSelectedDetail = new TextBox { Location = new Point(12, 504), Size = new Size(1256, 22), ReadOnly = true, Anchor = AnchorStyles.Bottom | AnchorStyles.Left | AnchorStyles.Right, Text = Utils.T("Select a row to inspect full executable path, endpoints, and command line.", "Chọn một dòng để xem nhanh đường dẫn, endpoint và dòng lệnh đầy đủ.") };
+            txtSelectedDetail = new TextBox { Location = new Point(12, 530), Size = new Size(1256, 22), ReadOnly = true, Anchor = AnchorStyles.Bottom | AnchorStyles.Left | AnchorStyles.Right, Text = Utils.T("Select a row to inspect full executable path, endpoints, and command line.", "Chọn một dòng để xem nhanh đường dẫn, endpoint và dòng lệnh đầy đủ.") };
 
             var flpFilters = new FlowLayoutPanel
             {
-                Location = new Point(12, 532),
-                Size = new Size(1256, 54),
+                Location = new Point(12, 558),
+                Size = new Size(1256, 28),
                 Anchor = AnchorStyles.Bottom | AnchorStyles.Left | AnchorStyles.Right,
-                WrapContents = true,
+                WrapContents = false,
                 Padding = new Padding(0)
             };
-            CheckBox MakeFilterChk(string txt, bool chk) => new CheckBox { Text = txt, AutoSize = true, Checked = chk, Margin = new Padding(0, 4, 12, 2) };
-            chkShowActive = MakeFilterChk(Utils.T("Established", "Đang kết nối"), cfg.ConnectionsShowActive);
-            chkShowListen = MakeFilterChk(Utils.T("Listening", "Cổng mở"), cfg.ConnectionsShowListen);
-            chkShowBlocked = MakeFilterChk(Utils.T("Blocked (sec):", "Bị chặn (s):"), cfg.ConnectionsShowBlocked);
-            chkShowBlocked.Margin = new Padding(0, 4, 4, 2);
-            numBlockedSec = new NumericUpDown { Width = 62, Minimum = 5, Maximum = 86400, Value = Math.Max(5, cfg.ConnectionsBlockedLookbackSeconds), Margin = new Padding(0, 1, 12, 2) };
+            CheckBox MakeFilterChk(string txt, bool chk) => new CheckBox { Text = txt, AutoSize = true, Checked = chk, Margin = new Padding(0, 4, 10, 0) };
+            chkShowActive = MakeFilterChk(Utils.T("Active", "Đang kết nối"), cfg.ConnectionsShowActive);
+            chkShowListen = MakeFilterChk(Utils.T("Listen", "Cổng mở"), cfg.ConnectionsShowListen);
+            chkShowBlocked = MakeFilterChk(Utils.T("Blocked(s):", "Bị chặn(s):"), cfg.ConnectionsShowBlocked);
+            chkShowBlocked.Margin = new Padding(0, 4, 2, 0);
+            numBlockedSec = new NumericUpDown { Width = 54, Minimum = 5, Maximum = 86400, Value = Math.Max(5, cfg.ConnectionsBlockedLookbackSeconds), Margin = new Padding(0, 1, 10, 0) };
             chkShowInternet = MakeFilterChk("Internet", cfg.ConnectionsShowInternet);
-            chkShowLocal = MakeFilterChk("Local / LAN", cfg.ConnectionsShowLocal);
-            chkProcessTree = MakeFilterChk(Utils.T("Process Tree", "Cây tiến trình"), cfg.ConnectionsProcessTree);
-            chkShowIn = MakeFilterChk(Utils.T("⬇ Inbound (IN)", "⬇ Chiều Vào (IN)"), cfg.ConnectionsShowInbound);
-            chkShowOut = MakeFilterChk(Utils.T("⬆ Outbound (OUT)", "⬆ Chiều Ra (OUT)"), cfg.ConnectionsShowOutbound);
-            chkAutoRefresh = MakeFilterChk(Utils.T("Auto-refresh (s):", "Tự làm mới (s):"), false);
-            chkAutoRefresh.Margin = new Padding(0, 4, 4, 2);
-            numRefreshSec = new NumericUpDown { Width = 54, Minimum = 1, Maximum = 60, Value = Math.Max(1, Math.Min(60, cfg.ConnectionsRefreshSeconds)), Margin = new Padding(0, 1, 4, 2) };
+            chkShowLocal = MakeFilterChk("LAN", cfg.ConnectionsShowLocal);
+            chkProcessTree = MakeFilterChk(Utils.T("Tree", "Cây PID"), cfg.ConnectionsProcessTree);
+            chkShowIn = MakeFilterChk(Utils.T("⬇ IN", "⬇ Vào"), cfg.ConnectionsShowInbound);
+            chkShowOut = MakeFilterChk(Utils.T("⬆ OUT", "⬆ Ra"), cfg.ConnectionsShowOutbound);
+            chkAutoRefresh = MakeFilterChk(Utils.T("Auto(s):", "Tự cập nhật(s):"), false);
+            chkAutoRefresh.Margin = new Padding(0, 4, 2, 0);
+            numRefreshSec = new NumericUpDown { Width = 46, Minimum = 1, Maximum = 60, Value = Math.Max(1, Math.Min(60, cfg.ConnectionsRefreshSeconds)), Margin = new Padding(0, 1, 0, 0) };
             flpFilters.Controls.AddRange(new Control[] { chkShowActive, chkShowListen, chkShowBlocked, numBlockedSec, chkShowInternet, chkShowLocal, chkProcessTree, chkShowIn, chkShowOut, chkAutoRefresh, numRefreshSec });
             foreach (var c in new[] { chkShowActive, chkShowListen, chkShowBlocked, chkShowInternet, chkShowLocal, chkShowIn, chkShowOut, chkProcessTree }) c.CheckedChanged += (_, _) => RenderRows();
 
@@ -254,8 +254,9 @@ namespace LinuxFWController
                 string dirLabel = string.Equals(r.Direction, "In", StringComparison.OrdinalIgnoreCase) ? "⬇ IN" : "⬆ OUT";
                 var li = new ListViewItem(new[]
                 {
-                    title, cpuTxt, ramTxt, Utils.FormatByteRate(r.SendBps), Utils.FormatByteRate(r.RecvBps), r.ExePath, r.ServiceUnit, protoLabel, r.LocalPort.ToString(), r.LocalAddress, r.RemotePort.ToString(), r.RemoteAddress,
-                    Utils.FormatNetworkKind(r.Network), dirLabel, r.State, r.UserName, r.CommandLine, note ?? ""
+                    title, dirLabel, protoLabel, r.LocalPort.ToString(), r.RemoteAddress, r.RemotePort.ToString(),
+                    Utils.FormatNetworkKind(r.Network), r.State, cpuTxt, ramTxt, Utils.FormatByteRate(r.SendBps), Utils.FormatByteRate(r.RecvBps),
+                    r.LocalAddress, r.ExePath, r.ServiceUnit, r.UserName, r.CommandLine, note ?? ""
                 }) { Tag = r };
                 if (r.IsBlockedLog) li.BackColor = Utils.GetBlockedRowBackColor(dark);
                 else if (string.Equals(r.State, "LISTEN", StringComparison.OrdinalIgnoreCase) || string.Equals(r.State, "UNCONN", StringComparison.OrdinalIgnoreCase)) li.ForeColor = Utils.GetMutedForeColor(dark);
