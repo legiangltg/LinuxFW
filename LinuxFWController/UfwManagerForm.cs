@@ -130,7 +130,7 @@ namespace LinuxFWController
         private readonly bool AgentInstalled, IsDark;
         private readonly Label lblStatus;
         private readonly TextBox txtSearch, txtRaw;
-        private readonly ComboBox cmbDefIn, cmbDefOut, cmbDefRoute;
+        private readonly ComboBox cmbDefIn, cmbDefOut, cmbDefRoute, cmbDirFilter;
         private readonly Button btnInstall, btnEnable, btnDisable, btnReloadUfw, btnReset, btnApplyDef, btnAddRule, btnDelRule, btnRefresh;
         private readonly ListView lvRules;
         private UfwStateSnapshot Current = new();
@@ -150,14 +150,28 @@ namespace LinuxFWController
             this.MinimumSize = new Size(860, 520);
             this.KeyPreview = true;
 
-            txtSearch = new TextBox { Location = new Point(12, 10), Width = 280 };
+            txtSearch = new TextBox { Location = new Point(12, 10), Width = 215 };
             Utils.SetPlaceholder(txtSearch, Utils.T("Filter port, IP, action, comment... (Ctrl+F)", "Lọc cổng, IP, hành động, ghi chú... (Ctrl+F)"));
             txtSearch.TextChanged += (_, _) => RenderRules();
+            var btnClearSearch = new Button { Text = "×", Location = new Point(231, 9), Size = new Size(26, 24) };
+            btnClearSearch.Click += (_, _) => { txtSearch.Clear(); txtSearch.Focus(); };
+            Controls.Add(btnClearSearch);
+
+            cmbDirFilter = new ComboBox { Location = new Point(265, 9), Width = 172, DropDownStyle = ComboBoxStyle.DropDownList };
+            cmbDirFilter.Items.AddRange(new object[]
+            {
+                Utils.T("All Directions", "Tất cả chiều"),
+                Utils.T("⬇ Inbound (IN)", "⬇ Chiều Vào (IN)"),
+                Utils.T("⬆ Outbound (OUT)", "⬆ Chiều Ra (OUT)"),
+                Utils.T("⇄ Route / Docker (FWD)", "⇄ Route / Docker (FWD)")
+            });
+            cmbDirFilter.SelectedIndex = 0;
+            cmbDirFilter.SelectedIndexChanged += (_, _) => RenderRules();
 
             lblStatus = new Label
             {
-                Location = new Point(300, 12),
-                Size = new Size(708, 20),
+                Location = new Point(445, 12),
+                Size = new Size(563, 20),
                 Anchor = AnchorStyles.Top | AnchorStyles.Left | AnchorStyles.Right,
                 TextAlign = ContentAlignment.MiddleRight,
                 AutoEllipsis = true
@@ -199,7 +213,28 @@ namespace LinuxFWController
             btnApplyDef.Click += async (_, _) => await ApplyDefaultPolicyAsync();
             pnlDef.Controls.AddRange(new Control[] { cmbDefIn, cmbDefOut, cmbDefRoute, btnApplyDef });
 
-            var tabs = new TabControl { Location = new Point(12, 120), Size = new Size(996, 444), Anchor = AnchorStyles.Top | AnchorStyles.Bottom | AnchorStyles.Left | AnchorStyles.Right };
+            Panel? pnlAgentWarn = null;
+            int tabsTop = 120;
+            if (agentInstalled)
+            {
+                Color warnBg = IsDark ? Color.FromArgb(95, 58, 16) : Color.FromArgb(255, 243, 205);
+                Color warnFg = IsDark ? Color.FromArgb(255, 236, 195) : Color.FromArgb(120, 62, 0);
+                pnlAgentWarn = new Panel { Location = new Point(12, 118), Size = new Size(996, 26), Anchor = AnchorStyles.Top | AnchorStyles.Left | AnchorStyles.Right, BackColor = warnBg };
+                pnlAgentWarn.Controls.Add(new Label
+                {
+                    Text = Utils.T("⚠ Notice: linuxfw is currently active on this host and taking over nftables. UFW edits take effect after linuxfw is disabled/uninstalled.",
+                                   "⚠ Lưu ý: linuxfw đang chạy và nắm quyền lọc nftables. Các quy tắc sửa trực tiếp trên UFW chỉ có hiệu lực sau khi Tắt hoặc Gỡ linuxfw."),
+                    Dock = DockStyle.Fill,
+                    TextAlign = ContentAlignment.MiddleLeft,
+                    Padding = new Padding(8, 0, 8, 0),
+                    ForeColor = warnFg,
+                    BackColor = warnBg,
+                    AutoEllipsis = true
+                });
+                tabsTop = 150;
+            }
+
+            var tabs = new TabControl { Location = new Point(12, tabsTop), Size = new Size(996, 564 - tabsTop), Anchor = AnchorStyles.Top | AnchorStyles.Bottom | AnchorStyles.Left | AnchorStyles.Right };
             var tpRules = new TabPage(Utils.T("UFW Rules", "Danh sách Quy tắc UFW"));
             var tpRaw = new TabPage(Utils.T("Raw Status / Added", "Chi tiết thô (status verbose)"));
 
@@ -221,6 +256,14 @@ namespace LinuxFWController
             lvRules.Columns.Add(Utils.T("From / Source", "Nguồn"), 215);
             lvRules.Columns.Add("IPv", 54);
             lvRules.Columns.Add(Utils.T("Comment / Raw", "Ghi chú / Lệnh gốc"), 275);
+            var ctxUfw = new ContextMenuStrip();
+            ctxUfw.Items.Add(Utils.T("Copy Rule Command", "Sao chép lệnh gốc"), null, (_, _) => { if (lvRules.SelectedItems.Count == 1 && lvRules.SelectedItems[0].Tag is UfwRuleEntry r && !string.IsNullOrEmpty(r.RawLine)) Clipboard.SetText(r.RawLine); });
+            ctxUfw.Items.Add(Utils.T("Copy To / Port", "Sao chép Đích / Cổng"), null, (_, _) => { if (lvRules.SelectedItems.Count == 1 && lvRules.SelectedItems[0].Tag is UfwRuleEntry r && !string.IsNullOrEmpty(r.To)) Clipboard.SetText(r.To); });
+            ctxUfw.Items.Add(Utils.T("Copy From / Source IP", "Sao chép IP nguồn"), null, (_, _) => { if (lvRules.SelectedItems.Count == 1 && lvRules.SelectedItems[0].Tag is UfwRuleEntry r && !string.IsNullOrEmpty(r.From)) Clipboard.SetText(r.From); });
+            ctxUfw.Items.Add(new ToolStripSeparator());
+            ctxUfw.Items.Add(Utils.T("Delete Selected", "Xóa quy tắc chọn"), AppIcons.RemoveBitmap, async (_, _) => await DeleteSelectedAsync());
+            ctxUfw.Opening += (_, e) => { if (lvRules.SelectedItems.Count == 0) e.Cancel = true; };
+            lvRules.ContextMenuStrip = ctxUfw;
             tpRules.Controls.Add(lvRules);
 
             txtRaw = new TextBox { Dock = DockStyle.Fill, Multiline = true, ReadOnly = true, ScrollBars = ScrollBars.Both, WordWrap = false, Font = new Font("Consolas", 9.25f) };
@@ -242,7 +285,8 @@ namespace LinuxFWController
             var btnClose = new Button { Text = Utils.T("Close", "Đóng"), DialogResult = DialogResult.OK, Location = new Point(914, by), Size = new Size(94, 32), Anchor = AnchorStyles.Bottom | AnchorStyles.Right };
             this.CancelButton = btnClose;
 
-            Controls.AddRange(new Control[] { txtSearch, lblStatus, topBar, pnlDef, tabs, btnAddRule, btnDelRule, leg, btnRefresh, btnClose });
+            Controls.AddRange(new Control[] { txtSearch, cmbDirFilter, lblStatus, topBar, pnlDef, tabs, btnAddRule, btnDelRule, leg, btnRefresh, btnClose });
+            if (pnlAgentWarn != null) Controls.Add(pnlAgentWarn);
             this.KeyDown += async (_, e) =>
             {
                 if (e.KeyCode == Keys.F5) { e.Handled = true; await ReloadAsync(); }
@@ -250,7 +294,24 @@ namespace LinuxFWController
                 else if (e.KeyCode == Keys.Delete && lvRules.Focused && lvRules.SelectedItems.Count > 0) { e.Handled = true; await DeleteSelectedAsync(); }
             };
             Utils.ApplyTheme(this, cfg, lvRules);
+            if (pnlAgentWarn != null)
+            {
+                Color warnBg = IsDark ? Color.FromArgb(95, 58, 16) : Color.FromArgb(255, 243, 205);
+                Color warnFg = IsDark ? Color.FromArgb(255, 236, 195) : Color.FromArgb(120, 62, 0);
+                pnlAgentWarn.BackColor = warnBg;
+                if (pnlAgentWarn.Controls.Count > 0) { pnlAgentWarn.Controls[0].BackColor = warnBg; pnlAgentWarn.Controls[0].ForeColor = warnFg; }
+            }
             _ = ReloadAsync();
+        }
+
+        protected override bool ProcessCmdKey(ref Message msg, Keys keyData)
+        {
+            if (keyData == Keys.Escape && txtSearch.Focused && txtSearch.TextLength > 0)
+            {
+                txtSearch.Clear();
+                return true;
+            }
+            return base.ProcessCmdKey(ref msg, keyData);
         }
 
         private void SetBusy(bool busy)
@@ -315,6 +376,10 @@ namespace LinuxFWController
             lvRules.Items.Clear();
             foreach (var r in Current.Rules)
             {
+                string dirRaw = (r.Direction ?? "").Trim().ToUpperInvariant();
+                if (cmbDirFilter.SelectedIndex == 1 && dirRaw != "IN") continue;
+                if (cmbDirFilter.SelectedIndex == 2 && dirRaw != "OUT") continue;
+                if (cmbDirFilter.SelectedIndex == 3 && dirRaw != "FWD") continue;
                 string commentTxt = string.IsNullOrEmpty(r.Comment) ? r.RawLine : r.Comment;
                 if (q.Length > 0
                     && r.To.IndexOf(q, StringComparison.OrdinalIgnoreCase) < 0
@@ -323,12 +388,13 @@ namespace LinuxFWController
                     && r.Direction.IndexOf(q, StringComparison.OrdinalIgnoreCase) < 0
                     && commentTxt.IndexOf(q, StringComparison.OrdinalIgnoreCase) < 0)
                     continue;
+                string dirDisplay = dirRaw switch { "OUT" => "⬆ OUT", "FWD" => "⇄ FWD", _ => "⬇ IN" };
                 var li = new ListViewItem(new[]
                 {
                     r.RuleNumber > 0 ? r.RuleNumber.ToString() : "-",
                     r.To,
                     r.Action,
-                    r.Direction,
+                    dirDisplay,
                     r.From,
                     r.IsV6 ? "IPv6" : "IPv4",
                     commentTxt

@@ -57,7 +57,12 @@ namespace LinuxFWController
             lblTotal = new Label { Location = new Point(612, 14), Size = new Size(495, 18), Anchor = AnchorStyles.Top | AnchorStyles.Left | AnchorStyles.Right, TextAlign = ContentAlignment.MiddleRight };
 
             var ctx = new ContextMenuStrip();
-            ctx.Items.Add(Utils.T("Create Per-App Rule...", "Tạo quy tắc cho App này..."), AppIcons.AddBitmap, (_, _) => { if (list.SelectedIndices.Count == 1) _ = HostCtrl.PromptQuickRuleAsync(Filtered[list.SelectedIndices[0]], this); });
+            ctx.Items.Add(Utils.T("Create Per-App Rule (1/2/3 ĐK)...", "Tạo quy tắc chi tiết cho App..."), AppIcons.AddBitmap, (_, _) => { if (list.SelectedIndices.Count == 1) _ = HostCtrl.PromptQuickRuleAsync(Filtered[list.SelectedIndices[0]], this); });
+            ctx.Items.Add(Utils.T("⬇ Allow App Inbound (IN)", "⬇ Mở App Chiều Vào (IN)"), AppIcons.AddBitmap, async (_, _) => await QuickHistoryAppDirectionAsync("In", "Allow"));
+            ctx.Items.Add(Utils.T("⬆ Allow App Outbound (OUT)", "⬆ Mở App Chiều Ra (OUT)"), AppIcons.AddBitmap, async (_, _) => await QuickHistoryAppDirectionAsync("Out", "Allow"));
+            ctx.Items.Add(new ToolStripSeparator());
+            ctx.Items.Add(Utils.T("Copy Remote IP", "Sao chép IP đích/nguồn"), null, (_, _) => { if (list.SelectedIndices.Count == 1 && !string.IsNullOrEmpty(Filtered[list.SelectedIndices[0]].RemoteIP)) Clipboard.SetText(Filtered[list.SelectedIndices[0]].RemoteIP); });
+            ctx.Items.Add(Utils.T("Copy Executable Path", "Sao chép Đường dẫn App"), null, (_, _) => { if (list.SelectedIndices.Count == 1 && !string.IsNullOrEmpty(Filtered[list.SelectedIndices[0]].ExePath)) Clipboard.SetText(Filtered[list.SelectedIndices[0]].ExePath); });
 
             list = new ListView { Location = new Point(12, 42), Size = new Size(1096, 404), Anchor = AnchorStyles.Top | AnchorStyles.Bottom | AnchorStyles.Left | AnchorStyles.Right, View = View.Details, VirtualMode = true, FullRowSelect = true, GridLines = true, ContextMenuStrip = ctx };
             list.Columns.Add(Utils.T("Timestamp", "Thời gian"), 140);
@@ -73,23 +78,27 @@ namespace LinuxFWController
             {
                 if (e.ItemIndex < 0 || e.ItemIndex >= Filtered.Count) { e.Item = new ListViewItem(new string[9]); return; }
                 var x = Filtered[e.ItemIndex];
-                var li = new ListViewItem(new[] { x.TimestampUtc.ToLocalTime().ToString("yyyy/MM/dd HH:mm:ss"), x.DisplayApp, x.PID.ToString(), x.Direction, x.Protocol, x.LocalPort.ToString(), $"{x.RemoteIP}:{x.RemotePort}", x.Network, x.Reason });
+                string dirLabel = string.Equals(x.Direction, "In", StringComparison.OrdinalIgnoreCase) ? "⬇ IN" : "⬆ OUT";
+                var li = new ListViewItem(new[] { x.TimestampUtc.ToLocalTime().ToString("yyyy/MM/dd HH:mm:ss"), x.DisplayApp, x.PID.ToString(), dirLabel, x.Protocol, x.LocalPort.ToString(), $"{x.RemoteIP}:{x.RemotePort}", x.Network, x.Reason });
                 if (string.Equals(x.EventType, "BLOCK", StringComparison.OrdinalIgnoreCase)) li.BackColor = Utils.GetBlockedRowBackColor(IsDark);
                 e.Item = li;
             };
             list.ColumnClick += (_, e) => { SortAsc = (SortCol == e.Column) ? !SortAsc : false; SortCol = e.Column; ApplyFilter(); };
             Utils.SetDoubleBuffering(list, true);
 
-            chkIn = new CheckBox { Text = "Inbound", Location = new Point(12, 456), AutoSize = true, Anchor = AnchorStyles.Bottom | AnchorStyles.Left, Checked = true };
-            chkOut = new CheckBox { Text = "Outbound", Location = new Point(92, 456), AutoSize = true, Anchor = AnchorStyles.Bottom | AnchorStyles.Left, Checked = true };
-            chkNet = new CheckBox { Text = "Internet", Location = new Point(182, 456), AutoSize = true, Anchor = AnchorStyles.Bottom | AnchorStyles.Left, Checked = true };
-            chkLocal = new CheckBox { Text = "Local", Location = new Point(260, 456), AutoSize = true, Anchor = AnchorStyles.Bottom | AnchorStyles.Left, Checked = true };
+            chkIn = new CheckBox { Text = Utils.T("⬇ Inbound (IN)", "⬇ Chiều Vào (IN)"), Location = new Point(12, 456), AutoSize = true, Anchor = AnchorStyles.Bottom | AnchorStyles.Left, Checked = true };
+            chkOut = new CheckBox { Text = Utils.T("⬆ Outbound (OUT)", "⬆ Chiều Ra (OUT)"), Location = new Point(126, 456), AutoSize = true, Anchor = AnchorStyles.Bottom | AnchorStyles.Left, Checked = true };
+            chkNet = new CheckBox { Text = "Internet", Location = new Point(250, 456), AutoSize = true, Anchor = AnchorStyles.Bottom | AnchorStyles.Left, Checked = true };
+            chkLocal = new CheckBox { Text = "Local", Location = new Point(328, 456), AutoSize = true, Anchor = AnchorStyles.Bottom | AnchorStyles.Left, Checked = true };
             foreach (var c in new[] { chkIn, chkOut, chkNet, chkLocal }) c.CheckedChanged += (_, _) => ApplyFilter();
 
-            Controls.Add(new Label { Text = Utils.T("Search:", "Tìm:"), Location = new Point(340, 458), AutoSize = true, Anchor = AnchorStyles.Bottom | AnchorStyles.Left });
-            txtSearch = new TextBox { Location = new Point(390, 454), Width = 330, Anchor = AnchorStyles.Bottom | AnchorStyles.Left | AnchorStyles.Right };
+            Controls.Add(new Label { Text = Utils.T("Search:", "Tìm:"), Location = new Point(402, 458), AutoSize = true, Anchor = AnchorStyles.Bottom | AnchorStyles.Left });
+            txtSearch = new TextBox { Location = new Point(450, 454), Width = 240, Anchor = AnchorStyles.Bottom | AnchorStyles.Left | AnchorStyles.Right };
             txtSearch.TextChanged += (_, _) => ApplyFilter();
             Utils.SetPlaceholder(txtSearch, Utils.T("Filter app, IP, port, reason... (Ctrl+F)", "Lọc App, IP, cổng, lý do... (Ctrl+F)"));
+            var btnClearSearch = new Button { Text = "×", Location = new Point(694, 453), Size = new Size(26, 24), Anchor = AnchorStyles.Bottom | AnchorStyles.Right };
+            btnClearSearch.Click += (_, _) => { txtSearch.Clear(); txtSearch.Focus(); };
+            Controls.Add(btnClearSearch);
             Controls.Add(new Label { Text = Utils.T("Keep days:", "Giữ:"), Location = new Point(735, 458), AutoSize = true, Anchor = AnchorStyles.Bottom | AnchorStyles.Right });
             cmbRetention = new ComboBox { Location = new Point(795, 454), Width = 150, DropDownStyle = ComboBoxStyle.DropDownList, Anchor = AnchorStyles.Bottom | AnchorStyles.Right };
             cmbRetention.Items.AddRange(new object[] { 0, 7, 30, 90, 180, 365 }); cmbRetention.SelectedItem = cfg.HistoryRetentionDays;
@@ -124,6 +133,7 @@ namespace LinuxFWController
             btnRef = new Button { Text = Utils.T("Refresh", "Làm mới"), Location = new Point(922, 492), Size = new Size(90, 32), Anchor = AnchorStyles.Bottom | AnchorStyles.Right };
             btnRef.Click += (_, _) => _ = LoadDaysAsync();
             var btnClose = new Button { Text = Utils.T("Close", "Đóng"), DialogResult = DialogResult.OK, Location = new Point(1020, 492), Size = new Size(88, 32), Anchor = AnchorStyles.Bottom | AnchorStyles.Right };
+            btnClose.Click += (_, _) => Close();
             this.CancelButton = btnClose;
 
             Controls.AddRange(new Control[] { cmbDay, btnNewer, btnOlder, btnPrev, lblPage, btnNext, btnPull, lblTotal, list, chkIn, chkOut, chkNet, chkLocal, txtSearch, cmbRetention, btnPrune, lblStatus, pnlLeg, btnCsv, btnDel, btnClear, btnRef, btnClose });
@@ -138,6 +148,16 @@ namespace LinuxFWController
         }
 
         private string HostId => Config.GetActiveHost()?.Id ?? "default";
+
+        protected override bool ProcessCmdKey(ref Message msg, Keys keyData)
+        {
+            if (keyData == Keys.Escape && txtSearch.Focused && txtSearch.TextLength > 0)
+            {
+                txtSearch.Clear();
+                return true;
+            }
+            return base.ProcessCmdKey(ref msg, keyData);
+        }
 
         private void SetBusy(bool busy)
         {
@@ -224,7 +244,9 @@ namespace LinuxFWController
             list.BeginUpdate(); list.SelectedIndices.Clear(); list.VirtualListSize = Filtered.Count; list.EndUpdate();
             int pages = Math.Max(1, (DayTotal + DayPageSize - 1) / DayPageSize);
             lblPage.Text = $"{PageIdx + 1} / {pages}";
-            lblTotal.Text = $"Days: {Days.Length} | Total: {TotalAll:N0} | File: {Utils.FormatByteCount(RemoteHistoryStore.GetFileSizeBytes(HostId))}";
+            lblTotal.Text = Utils.T(
+                $"Days: {Days.Length} | Total: {TotalAll:N0} | File: {Utils.FormatByteCount(RemoteHistoryStore.GetFileSizeBytes(HostId))}",
+                $"Số ngày: {Days.Length} | Tổng log: {TotalAll:N0} | Dung lượng: {Utils.FormatByteCount(RemoteHistoryStore.GetFileSizeBytes(HostId))}");
             if (Days.Length == 0)
             {
                 lblStatus.Text = Ssh.IsConnected && !Ssh.IsAgentInstalled
@@ -233,7 +255,11 @@ namespace LinuxFWController
             }
             else
             {
-                lblStatus.Text = $"Day: {DayTotal:N0} | Showing: {Filtered.Count:N0}";
+                int inCnt = Filtered.Count(x => string.Equals(x.Direction, "In", StringComparison.OrdinalIgnoreCase));
+                int outCnt = Filtered.Count - inCnt;
+                lblStatus.Text = Utils.T(
+                    $"Day: {DayTotal:N0} | Show: {Filtered.Count:N0} [⬇IN:{inCnt} | ⬆OUT:{outCnt}]",
+                    $"Trong ngày: {DayTotal:N0} | Hiện: {Filtered.Count:N0} [⬇Vào:{inCnt} | ⬆Ra:{outCnt}]");
             }
         }
 
@@ -245,6 +271,29 @@ namespace LinuxFWController
             foreach (int i in list.SelectedIndices) if (i >= 0 && i < Filtered.Count) ids.Add(Filtered[i].Id);
             RemoteHistoryStore.DeleteByIds(HostId, ids);
             _ = LoadDaysAsync();
+        }
+
+        private async Task QuickHistoryAppDirectionAsync(string direction, string action)
+        {
+            if (!Ssh.IsConnected || !Ssh.IsAgentInstalled || list.SelectedIndices.Count != 1) return;
+            var entry = Filtered[list.SelectedIndices[0]];
+            string target = !string.IsNullOrEmpty(entry.ExePath) ? entry.ExePath : entry.ServiceUnit;
+            if (string.IsNullOrEmpty(target)) return;
+            string kind = !string.IsNullOrEmpty(entry.ExePath) ? "Executable" : "Service";
+            SetBusy(true);
+            try
+            {
+                var st = await Ssh.GetStatusAsync();
+                var ex = st.Config.AppExceptions.FirstOrDefault(x => string.Equals(x.Target, target, StringComparison.OrdinalIgnoreCase) && x.PolicyKind == "RuleList");
+                if (ex == null) { ex = new AppException { SubjectKind = kind, Target = target, PolicyKind = "RuleList", Rules = new List<GranularRule>(), Comment = $"From History ({entry.ProcessName})" }; st.Config.AppExceptions.Add(ex); }
+                ex.Rules ??= new List<GranularRule>();
+                ex.Rules.RemoveAll(gr => string.Equals(gr.Direction, direction, StringComparison.OrdinalIgnoreCase) && string.IsNullOrEmpty(gr.RemoteAddresses) && string.IsNullOrEmpty(gr.LocalPorts) && string.IsNullOrEmpty(gr.RemotePorts));
+                ex.Rules.Insert(0, new GranularRule { Action = action, Direction = direction, Protocol = "tcpudp", Name = $"{action} {direction}" });
+                await Ssh.PushServerConfigAsync(st.Config);
+                if (!IsDisposed) MessageBox.Show(this, Utils.T($"Applied {action} ({direction}) for {target}.", $"Đã áp dụng {action} ({direction}) cho {target}."), "LinuxFW Controller", MessageBoxButtons.OK, MessageBoxIcon.Information);
+            }
+            catch (Exception ex) { if (!IsDisposed) MessageBox.Show(this, ex.Message, "LinuxFW Controller", MessageBoxButtons.OK, MessageBoxIcon.Error); }
+            finally { SetBusy(false); }
         }
 
         private void ExportCsv()

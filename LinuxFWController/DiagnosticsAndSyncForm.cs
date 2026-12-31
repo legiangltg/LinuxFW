@@ -25,6 +25,7 @@ namespace LinuxFWController
             this.StartPosition = FormStartPosition.CenterParent;
             this.ClientSize = new Size(880, 560);
             this.MinimumSize = new Size(720, 440);
+            this.KeyPreview = true;
 
             var tabs = new TabControl { Location = new Point(12, 12), Size = new Size(856, 496), Anchor = AnchorStyles.Top | AnchorStyles.Bottom | AnchorStyles.Left | AnchorStyles.Right };
 
@@ -32,9 +33,14 @@ namespace LinuxFWController
             var tpSim = new TabPage(Utils.T("Packet Rule Simulator (Eval)", "Giả lập kiểm tra gói tin (Eval)"));
             int y = 16;
             tpSim.Controls.Add(new Label { Text = Utils.T("Direction / Proto:", "Chiều / Giao thức:"), Location = new Point(14, y + 3), AutoSize = true });
-            cmbDir = new ComboBox { Location = new Point(150, y), Width = 140, DropDownStyle = ComboBoxStyle.DropDownList };
-            cmbDir.Items.AddRange(new object[] { "In", "Out" }); cmbDir.SelectedIndex = 0;
-            cmbProto = new ComboBox { Location = new Point(298, y), Width = 120, DropDownStyle = ComboBoxStyle.DropDownList };
+            cmbDir = new ComboBox { Location = new Point(150, y), Width = 155, DropDownStyle = ComboBoxStyle.DropDownList };
+            cmbDir.Items.AddRange(new object[]
+            {
+                Utils.T("⬇ Inbound (IN)", "⬇ Chiều Vào (IN)"),
+                Utils.T("⬆ Outbound (OUT)", "⬆ Chiều Ra (OUT)")
+            });
+            cmbDir.SelectedIndex = 0;
+            cmbProto = new ComboBox { Location = new Point(312, y), Width = 106, DropDownStyle = ComboBoxStyle.DropDownList };
             cmbProto.Items.AddRange(new object[] { "TCP", "UDP", "RAW" }); cmbProto.SelectedIndex = 0;
             chkDockerForward = new CheckBox { Text = Utils.T("Docker Forwarded Packet", "Gói Docker Forward"), Location = new Point(432, y + 2), AutoSize = true };
             y += 34;
@@ -80,6 +86,7 @@ namespace LinuxFWController
             this.CancelButton = btnClose;
 
             Controls.AddRange(new Control[] { tabs, btnClose });
+            this.KeyDown += async (_, e) => { if (e.KeyCode == Keys.F5) { e.Handled = true; await LoadRawAsync(); } };
             Utils.ApplyTheme(this, cfg);
             _ = LoadRawAsync();
         }
@@ -93,7 +100,7 @@ namespace LinuxFWController
             {
                 var res = await Ssh.EvalPacketAsync(new PacketSimulateContext
                 {
-                    Direction = cmbDir.SelectedItem?.ToString() ?? "In",
+                    Direction = cmbDir.SelectedIndex == 1 ? "Out" : "In",
                     Protocol = cmbProto.SelectedItem?.ToString() ?? "TCP",
                     IsForwarded = chkDockerForward.Checked,
                     ExePath = txtApp.Text.Trim(),
@@ -103,7 +110,10 @@ namespace LinuxFWController
                     RemotePort = rp,
                     InterfaceName = txtIface.Text.Trim()
                 });
-                lblEvalVerdict.ForeColor = res.Allow ? Color.ForestGreen : Color.Crimson;
+                bool dark = Utils.IsDarkModeActive(Config);
+                lblEvalVerdict.ForeColor = res.Allow
+                    ? (dark ? Color.LightGreen : Color.ForestGreen)
+                    : (dark ? Color.LightCoral : Color.Crimson);
                 lblEvalVerdict.Text = Utils.T(
                     $"Verdict: {(res.Allow ? "ALLOW" : "BLOCK")}\nReason: {res.ReasonLabel}\nWeight: {res.Weight} | Matched Rule ID: {(string.IsNullOrEmpty(res.MatchedID) ? "(default)" : res.MatchedID)}",
                     $"Kết quả: {(res.Allow ? "CHO PHÉP (ALLOW)" : "CHẶN (BLOCK)")}\nLý do khớp: {res.ReasonLabel}\nTrọng số: {res.Weight} | Rule ID: {(string.IsNullOrEmpty(res.MatchedID) ? "(mặc định)" : res.MatchedID)}");
@@ -143,6 +153,8 @@ namespace LinuxFWController
             this.Icon = AppIcons.ShieldBlue;
             this.StartPosition = FormStartPosition.CenterParent;
             this.ClientSize = new Size(820, 520);
+            this.MinimumSize = new Size(700, 440);
+            this.KeyPreview = true;
 
             var tabs = new TabControl { Location = new Point(12, 12), Size = new Size(796, 456), Anchor = AnchorStyles.Top | AnchorStyles.Bottom | AnchorStyles.Left | AnchorStyles.Right };
 
@@ -161,7 +173,7 @@ namespace LinuxFWController
             // Tab 2: Push rules to other servers
             var tpSync = new TabPage(Utils.T("Push Rules to Other Linux Servers", "Đồng bộ quy tắc sang Server khác"));
             tpSync.Controls.Add(new Label { Text = Utils.T("Target SSH hosts (keeps each server's SSH port & mode):", "Chọn máy chủ đích (giữ nguyên cổng SSH bảo vệ & mode riêng):"), Location = new Point(10, 10), AutoSize = true });
-            lvHosts = new ListView { Location = new Point(10, 32), Size = new Size(770, 175), View = View.Details, CheckBoxes = true, FullRowSelect = true, GridLines = true };
+            lvHosts = new ListView { Location = new Point(10, 32), Size = new Size(770, 168), Anchor = AnchorStyles.Top | AnchorStyles.Bottom | AnchorStyles.Left | AnchorStyles.Right, View = View.Details, CheckBoxes = true, FullRowSelect = true, GridLines = true };
             lvHosts.Columns.Add("Host", 320); lvHosts.Columns.Add("SSH Port", 90); lvHosts.Columns.Add("Safe SSH", 90);
             var activeId = Config.GetActiveHost()?.Id;
             foreach (var h in Config.Hosts)
@@ -170,23 +182,26 @@ namespace LinuxFWController
                 lvHosts.Items.Add(new ListViewItem(new[] { h.ToString(), h.Port.ToString(), h.ProtectedSshPort.ToString() }) { Tag = h });
             }
 
-            chkPushApps = new CheckBox { Text = Utils.T("App & Port Rules", "Quy tắc App & Cổng"), Location = new Point(10, 216), AutoSize = true, Checked = true };
-            chkPushLan = new CheckBox { Text = Utils.T("IP / LAN / GeoIP + Docker", "IP / LAN / GeoIP + Docker"), Location = new Point(165, 216), AutoSize = true, Checked = true };
-            chkPushBlocklists = new CheckBox { Text = Utils.T("Blocklists", "Blocklists"), Location = new Point(365, 216), AutoSize = true, Checked = true };
-            chkPushSched = new CheckBox { Text = Utils.T("Schedules", "Lịch trình"), Location = new Point(465, 216), AutoSize = true, Checked = true };
-            chkPushSec = new CheckBox { Text = Utils.T("Ping / Auto-Ban & Webhook", "Ping / Auto-Ban & Webhook"), Location = new Point(565, 216), AutoSize = true, Checked = false };
+            var flpPush = new FlowLayoutPanel { Location = new Point(10, 208), Size = new Size(770, 50), Anchor = AnchorStyles.Bottom | AnchorStyles.Left | AnchorStyles.Right, WrapContents = true, Padding = new Padding(0) };
+            chkPushApps = new CheckBox { Text = Utils.T("App & Port Rules", "Quy tắc App & Cổng"), AutoSize = true, Checked = true, Margin = new Padding(0, 2, 12, 2) };
+            chkPushLan = new CheckBox { Text = "IP / LAN / GeoIP + Docker", AutoSize = true, Checked = true, Margin = new Padding(0, 2, 12, 2) };
+            chkPushBlocklists = new CheckBox { Text = "Blocklists", AutoSize = true, Checked = true, Margin = new Padding(0, 2, 12, 2) };
+            chkPushSched = new CheckBox { Text = Utils.T("Schedules", "Lịch trình"), AutoSize = true, Checked = true, Margin = new Padding(0, 2, 12, 2) };
+            chkPushSec = new CheckBox { Text = Utils.T("Ping / Auto-Ban & Webhook", "Ping / Auto-Ban & Webhook"), AutoSize = true, Checked = false, Margin = new Padding(0, 2, 0, 2) };
+            flpPush.Controls.AddRange(new Control[] { chkPushApps, chkPushLan, chkPushBlocklists, chkPushSched, chkPushSec });
 
-            var btnPush = new Button { Text = Utils.T("Push to Checked Servers", "Đẩy quy tắc sang các Server đã chọn"), Location = new Point(10, 246), Size = new Size(270, 30), Image = AppIcons.AddBitmap, TextImageRelation = TextImageRelation.ImageBeforeText };
+            var btnPush = new Button { Text = Utils.T("Push to Checked Servers", "Đẩy quy tắc sang các Server đã chọn"), Location = new Point(10, 264), Size = new Size(270, 30), Anchor = AnchorStyles.Bottom | AnchorStyles.Left, Image = AppIcons.AddBitmap, TextImageRelation = TextImageRelation.ImageBeforeText };
             btnPush.Click += async (_, _) => await PushToTargetsAsync(btnPush);
 
-            txtSyncLog = new TextBox { Location = new Point(10, 284), Size = new Size(770, 134), Multiline = true, ReadOnly = true, ScrollBars = ScrollBars.Vertical };
-            tpSync.Controls.AddRange(new Control[] { lvHosts, chkPushApps, chkPushLan, chkPushBlocklists, chkPushSched, chkPushSec, btnPush, txtSyncLog });
+            txtSyncLog = new TextBox { Location = new Point(10, 300), Size = new Size(770, 118), Anchor = AnchorStyles.Bottom | AnchorStyles.Left | AnchorStyles.Right, Multiline = true, ReadOnly = true, ScrollBars = ScrollBars.Vertical };
+            tpSync.Controls.AddRange(new Control[] { lvHosts, flpPush, btnPush, txtSyncLog });
 
             tabs.TabPages.AddRange(new[] { tpSnap, tpSync });
             var btnClose = new Button { Text = Utils.T("Close", "Đóng"), DialogResult = DialogResult.OK, Location = new Point(714, 478), Size = new Size(94, 30), Anchor = AnchorStyles.Bottom | AnchorStyles.Right };
             this.CancelButton = btnClose;
 
             Controls.AddRange(new Control[] { tabs, btnClose });
+            this.KeyDown += async (_, e) => { if (e.KeyCode == Keys.F5) { e.Handled = true; await LoadSnapshotsAsync(); } };
             Utils.ApplyTheme(this, uiCfg, lvSnaps, lvHosts);
             _ = LoadSnapshotsAsync();
         }

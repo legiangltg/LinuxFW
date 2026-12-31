@@ -115,9 +115,12 @@ namespace LinuxFWController
             this.MinimumSize = new Size(880, 540);
             this.KeyPreview = true;
 
-            txtSearch = new TextBox { Location = new Point(12, 10), Width = 280 };
+            txtSearch = new TextBox { Location = new Point(12, 10), Width = 248 };
             Utils.SetPlaceholder(txtSearch, Utils.T("Filter service, port, source, rich rule... (Ctrl+F)", "Lọc service, port, source, rich rule... (Ctrl+F)"));
             txtSearch.TextChanged += (_, _) => RenderZone();
+            var btnClearSearch = new Button { Text = "×", Location = new Point(264, 9), Size = new Size(26, 24) };
+            btnClearSearch.Click += (_, _) => { txtSearch.Clear(); txtSearch.Focus(); };
+            Controls.Add(btnClearSearch);
 
             lblStatus = new Label
             {
@@ -169,7 +172,28 @@ namespace LinuxFWController
             chkMasq.Click += async (_, _) => await ToggleMasqueradeAsync();
             pnlZone.Controls.AddRange(new Control[] { cmbZone, btnSetDefZone, cmbTarget, btnApplyTarget, chkMasq });
 
-            var tabs = new TabControl { Location = new Point(12, 120), Size = new Size(1016, 464), Anchor = AnchorStyles.Top | AnchorStyles.Bottom | AnchorStyles.Left | AnchorStyles.Right };
+            Panel? pnlAgentWarn = null;
+            int tabsTop = 120;
+            if (agentInstalled)
+            {
+                Color warnBg = IsDark ? Color.FromArgb(95, 58, 16) : Color.FromArgb(255, 243, 205);
+                Color warnFg = IsDark ? Color.FromArgb(255, 236, 195) : Color.FromArgb(120, 62, 0);
+                pnlAgentWarn = new Panel { Location = new Point(12, 118), Size = new Size(1016, 26), Anchor = AnchorStyles.Top | AnchorStyles.Left | AnchorStyles.Right, BackColor = warnBg };
+                pnlAgentWarn.Controls.Add(new Label
+                {
+                    Text = Utils.T("⚠ Notice: linuxfw is currently active on this host and taking over nftables. firewalld edits take effect after linuxfw is disabled/uninstalled.",
+                                   "⚠ Lưu ý: linuxfw đang chạy và nắm quyền lọc nftables. Các quy tắc sửa trực tiếp trên firewalld chỉ có hiệu lực sau khi Tắt hoặc Gỡ linuxfw."),
+                    Dock = DockStyle.Fill,
+                    TextAlign = ContentAlignment.MiddleLeft,
+                    Padding = new Padding(8, 0, 8, 0),
+                    ForeColor = warnFg,
+                    BackColor = warnBg,
+                    AutoEllipsis = true
+                });
+                tabsTop = 150;
+            }
+
+            var tabs = new TabControl { Location = new Point(12, tabsTop), Size = new Size(1016, 584 - tabsTop), Anchor = AnchorStyles.Top | AnchorStyles.Bottom | AnchorStyles.Left | AnchorStyles.Right };
 
             // Tab 1: Services & Ports
             var tpSvc = new TabPage(Utils.T("Services & Ports", "Dịch vụ & Cổng"));
@@ -178,6 +202,11 @@ namespace LinuxFWController
             lvSvcPorts.Columns.Add(Utils.T("Value (Service / Port)", "Tên Service / Cổng"), 260);
             lvSvcPorts.Columns.Add(Utils.T("Zone", "Zone"), 150);
             lvSvcPorts.Columns.Add(Utils.T("State", "Trạng thái"), 180);
+            var ctxSvc = new ContextMenuStrip();
+            ctxSvc.Items.Add(Utils.T("Copy Value", "Sao chép giá trị"), null, (_, _) => { if (lvSvcPorts.SelectedItems.Count == 1 && lvSvcPorts.SelectedItems[0].SubItems.Count > 1) Clipboard.SetText(lvSvcPorts.SelectedItems[0].SubItems[1].Text); });
+            ctxSvc.Items.Add(Utils.T("Remove Selected", "Xóa đã chọn"), AppIcons.RemoveBitmap, async (_, _) => await RemoveSvcPortAsync());
+            ctxSvc.Opening += (_, e) => { if (lvSvcPorts.SelectedItems.Count == 0) e.Cancel = true; };
+            lvSvcPorts.ContextMenuStrip = ctxSvc;
             tpSvc.Controls.Add(BuildTab(lvSvcPorts, new[]
             {
                 MakeBtn(Utils.T("Add Port...", "Mở Cổng..."), AppIcons.AddBitmap, async (_, _) => await AddPortAsync()),
@@ -191,6 +220,11 @@ namespace LinuxFWController
             lvSrcIf.Columns.Add(Utils.T("Type", "Loại"), 120);
             lvSrcIf.Columns.Add(Utils.T("Address / Interface", "IP / CIDR / Card mạng"), 360);
             lvSrcIf.Columns.Add(Utils.T("Zone", "Zone"), 150);
+            var ctxSrc = new ContextMenuStrip();
+            ctxSrc.Items.Add(Utils.T("Copy IP / Interface", "Sao chép IP / Card mạng"), null, (_, _) => { if (lvSrcIf.SelectedItems.Count == 1 && lvSrcIf.SelectedItems[0].SubItems.Count > 1) Clipboard.SetText(lvSrcIf.SelectedItems[0].SubItems[1].Text); });
+            ctxSrc.Items.Add(Utils.T("Remove Selected", "Xóa đã chọn"), AppIcons.RemoveBitmap, async (_, _) => await RemoveSrcIfAsync());
+            ctxSrc.Opening += (_, e) => { if (lvSrcIf.SelectedItems.Count == 0) e.Cancel = true; };
+            lvSrcIf.ContextMenuStrip = ctxSrc;
             tpSrc.Controls.Add(BuildTab(lvSrcIf, new[]
             {
                 MakeBtn(Utils.T("Add Source IP/CIDR...", "Thêm IP / CIDR..."), AppIcons.AddBitmap, async (_, _) => await AddSourceOrIfaceAsync(true)),
@@ -204,6 +238,11 @@ namespace LinuxFWController
             lvRich.Columns.Add(Utils.T("Action", "Hành động"), 95);
             lvRich.Columns.Add(Utils.T("Rule Definition", "Nội dung Rich Rule"), 740);
             lvRich.Columns.Add(Utils.T("Zone", "Zone"), 130);
+            var ctxRich = new ContextMenuStrip();
+            ctxRich.Items.Add(Utils.T("Copy Rich Rule", "Sao chép Rich Rule"), null, (_, _) => { if (lvRich.SelectedItems.Count == 1 && lvRich.SelectedItems[0].Tag is string rr) Clipboard.SetText(rr); });
+            ctxRich.Items.Add(Utils.T("Remove Selected", "Xóa Rich Rule chọn"), AppIcons.RemoveBitmap, async (_, _) => await RemoveRichAsync());
+            ctxRich.Opening += (_, e) => { if (lvRich.SelectedItems.Count == 0) e.Cancel = true; };
+            lvRich.ContextMenuStrip = ctxRich;
             tpRich.Controls.Add(BuildTab(lvRich, new[]
             {
                 MakeBtn(Utils.T("Add Rich Rule...", "Thêm Rich Rule..."), AppIcons.AddBitmap, async (_, _) => await AddRichRuleAsync()),
@@ -224,6 +263,7 @@ namespace LinuxFWController
             this.CancelButton = btnClose;
 
             Controls.AddRange(new Control[] { txtSearch, lblStatus, topBar, pnlZone, tabs, btnRefresh, btnClose });
+            if (pnlAgentWarn != null) Controls.Add(pnlAgentWarn);
             this.KeyDown += async (_, e) =>
             {
                 if (e.KeyCode == Keys.F5) { e.Handled = true; await ReloadAsync(); }
@@ -236,6 +276,13 @@ namespace LinuxFWController
                 }
             };
             Utils.ApplyTheme(this, cfg, lvSvcPorts, lvSrcIf, lvRich);
+            if (pnlAgentWarn != null)
+            {
+                Color warnBg = IsDark ? Color.FromArgb(95, 58, 16) : Color.FromArgb(255, 243, 205);
+                Color warnFg = IsDark ? Color.FromArgb(255, 236, 195) : Color.FromArgb(120, 62, 0);
+                pnlAgentWarn.BackColor = warnBg;
+                if (pnlAgentWarn.Controls.Count > 0) { pnlAgentWarn.Controls[0].BackColor = warnBg; pnlAgentWarn.Controls[0].ForeColor = warnFg; }
+            }
             _ = ReloadAsync();
         }
 
@@ -273,6 +320,16 @@ namespace LinuxFWController
                 int sp = raw.IndexOf(' ');
                 return sp > 0 ? raw.Substring(0, sp).Trim() : raw.Trim();
             }
+        }
+
+        protected override bool ProcessCmdKey(ref Message msg, Keys keyData)
+        {
+            if (keyData == Keys.Escape && txtSearch.Focused && txtSearch.TextLength > 0)
+            {
+                txtSearch.Clear();
+                return true;
+            }
+            return base.ProcessCmdKey(ref msg, keyData);
         }
 
         private void SetBusy(bool busy)

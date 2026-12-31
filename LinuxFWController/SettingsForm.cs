@@ -31,7 +31,7 @@ namespace LinuxFWController
             this.MaximizeBox = false;
             this.MinimizeBox = false;
             this.StartPosition = FormStartPosition.CenterParent;
-            this.ClientSize = new Size(460, 478);
+            this.ClientSize = new Size(460, 514);
 
             int y = 16;
             Controls.Add(new Label { Text = Utils.T("Language:", "Ngôn ngữ:"), Location = new Point(14, y + 3), AutoSize = true });
@@ -57,20 +57,26 @@ namespace LinuxFWController
             cmbExit.SelectedIndex = cfg.ExitBehavior == ExitRestoreBehavior.RestoreOriginalOnExit ? 0 : (cfg.ExitBehavior == ExitRestoreBehavior.AskOnExit ? 1 : 2);
             y += 34;
 
-            chkNotifyOut = new CheckBox { Text = Utils.T("Popup alert on blocked Outbound app/conn", "Hiện popup khi chặn app chiều Ra (OUT)"), Location = new Point(14, y), AutoSize = true, Checked = cfg.NotifyOnBlockedOutbound }; y += 26;
-            chkNotifyIn = new CheckBox { Text = Utils.T("Popup alert on blocked Inbound conn", "Hiện popup khi chặn kết nối chiều Vào (IN)"), Location = new Point(14, y), AutoSize = true, Checked = cfg.NotifyOnBlockedInbound }; y += 26;
-            chkSuppressFullscreen = new CheckBox { Text = Utils.T("Suppress popups when fullscreen / gaming", "Hoãn popup khi đang Toàn màn hình / Gaming"), Location = new Point(14, y), AutoSize = true, Checked = cfg.SuppressPopupsInFullscreen }; y += 26;
+            var grpNotify = new GroupBox { Text = Utils.T("Popup Alerts (Independent Inbound / Outbound)", "Thông báo Popup (Tách riêng Chiều Vào / Chiều Ra)"), Location = new Point(14, y), Size = new Size(428, 102) };
+            chkNotifyIn = new CheckBox { Text = Utils.T("⬇ Inbound Alerts: notify external connections IN", "⬇ Chiều Vào (Inbound): báo kết nối từ ngoài VÀO máy chủ"), Location = new Point(12, 22), AutoSize = true, Checked = cfg.NotifyOnBlockedInbound };
+            chkNotifyOut = new CheckBox { Text = Utils.T("⬆ Outbound Alerts: notify app connections OUT", "⬆ Chiều Ra (Outbound): báo App trên máy chủ gọi RA ngoài"), Location = new Point(12, 48), AutoSize = true, Checked = cfg.NotifyOnBlockedOutbound };
+            chkSuppressFullscreen = new CheckBox { Text = Utils.T("Suppress popups when fullscreen / gaming", "Hoãn popup khi đang Toàn màn hình / Gaming"), Location = new Point(12, 74), AutoSize = true, Checked = cfg.SuppressPopupsInFullscreen };
+            grpNotify.Controls.AddRange(new Control[] { chkNotifyIn, chkNotifyOut, chkSuppressFullscreen });
+            y += 110;
+
             chkAutoBackup = new CheckBox { Text = Utils.T("Auto-backup Portable Data before changes", "Tự sao lưu Data trước thay đổi lớn"), Location = new Point(14, y), AutoSize = true, Checked = cfg.AutoBackupOnChange }; y += 26;
-            chkAutoConnect = new CheckBox { Text = Utils.T("Auto-connect to active server on startup", "Tự động kết nối máy chủ gần nhất khi mở app"), Location = new Point(14, y), AutoSize = true, Checked = cfg.AutoConnectLastHostOnStartup }; y += 34;
+            chkAutoConnect = new CheckBox { Text = Utils.T("Auto-connect to active server on startup", "Tự động kết nối máy chủ gần nhất khi mở app"), Location = new Point(14, y), AutoSize = true, Checked = cfg.AutoConnectLastHostOnStartup }; y += 32;
 
             var grpPass = new GroupBox { Text = Utils.T("App Password Protection", "Khóa bảo vệ bằng Mật khẩu"), Location = new Point(14, y), Size = new Size(428, 108) };
             chkChangePass = new CheckBox { Text = Utils.T("Set / Change Password (empty = remove lock)", "Đặt / Đổi mật khẩu (để trống = xóa khóa)"), Location = new Point(12, 20), AutoSize = true };
-            txtPass1 = new TextBox { Location = new Point(140, 46), Width = 272, UseSystemPasswordChar = true, Enabled = false };
-            txtPass2 = new TextBox { Location = new Point(140, 74), Width = 272, UseSystemPasswordChar = true, Enabled = false };
+            txtPass1 = new TextBox { Location = new Point(140, 46), Width = 212, UseSystemPasswordChar = true, Enabled = false };
+            txtPass2 = new TextBox { Location = new Point(140, 74), Width = 212, UseSystemPasswordChar = true, Enabled = false };
+            var chkShowPw = new CheckBox { Text = Utils.T("Show", "Hiện"), Location = new Point(358, 48), AutoSize = true, Enabled = false };
+            chkShowPw.CheckedChanged += (_, _) => { txtPass1.UseSystemPasswordChar = txtPass2.UseSystemPasswordChar = !chkShowPw.Checked; };
             grpPass.Controls.Add(new Label { Text = Utils.T("Password:", "Mật khẩu:"), Location = new Point(12, 49), AutoSize = true });
             grpPass.Controls.Add(new Label { Text = Utils.T("Confirm:", "Nhập lại:"), Location = new Point(12, 77), AutoSize = true });
-            grpPass.Controls.AddRange(new Control[] { chkChangePass, txtPass1, txtPass2 });
-            chkChangePass.CheckedChanged += (_, _) => { txtPass1.Enabled = txtPass2.Enabled = chkChangePass.Checked; };
+            grpPass.Controls.AddRange(new Control[] { chkChangePass, txtPass1, txtPass2, chkShowPw });
+            chkChangePass.CheckedChanged += (_, _) => { txtPass1.Enabled = txtPass2.Enabled = chkShowPw.Enabled = chkChangePass.Checked; };
             y += 118;
 
             var btnBackup = new Button { Text = Utils.T("Backup (.zip)...", "Sao lưu (.zip)..."), Location = new Point(14, y), Size = new Size(125, 30) };
@@ -83,7 +89,7 @@ namespace LinuxFWController
             btnOk.Click += (_, _) => Save();
             var btnCancel = new Button { Text = Utils.T("Cancel", "Hủy"), DialogResult = DialogResult.Cancel, Location = new Point(352, y), Size = new Size(90, 30) };
             this.CancelButton = btnCancel;
-            Controls.AddRange(new Control[] { cmbLang, cmbTheme, cmbExit, chkNotifyOut, chkNotifyIn, chkSuppressFullscreen, chkAutoBackup, chkAutoConnect, grpPass, btnBackup, btnRestore, btnOk, btnCancel });
+            Controls.AddRange(new Control[] { cmbLang, cmbTheme, cmbExit, grpNotify, chkAutoBackup, chkAutoConnect, grpPass, btnBackup, btnRestore, btnOk, btnCancel });
             Utils.ApplyTheme(this, cfg);
         }
 

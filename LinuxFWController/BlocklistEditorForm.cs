@@ -75,8 +75,8 @@ namespace LinuxFWController
 
             lblStatus = new Label
             {
-                Location = new Point(310, 14),
-                Size = new Size(586, 20),
+                Location = new Point(420, 14),
+                Size = new Size(476, 20),
                 Anchor = AnchorStyles.Top | AnchorStyles.Left | AnchorStyles.Right,
                 TextAlign = ContentAlignment.MiddleRight,
                 AutoEllipsis = true
@@ -165,16 +165,31 @@ namespace LinuxFWController
             });
 
             // --- Tab 2: Ports & IPs ---
+            var tlpIpTop = new TableLayoutPanel
+            {
+                Location = new Point(12, 8),
+                Size = new Size(854, 28),
+                Anchor = AnchorStyles.Top | AnchorStyles.Left | AnchorStyles.Right,
+                ColumnCount = 3,
+                RowCount = 1,
+                BackColor = Color.Transparent
+            };
+            tlpIpTop.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100f));
+            tlpIpTop.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
+            tlpIpTop.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
             chkEnablePortBlocklist = new CheckBox
             {
-                Text = Utils.T("Enable Kernel Port Blocklist (In & Out, TCP + UDP)", "Bật danh sách Cổng chặn tầng kernel nftables (Chiều Vào & Chiều Ra, TCP + UDP)"),
-                Location = new Point(12, 12),
-                AutoSize = true
+                Text = Utils.T("Enable Kernel Port Blocklist (In & Out, TCP + UDP)", "Bật Cổng chặn tầng kernel nftables (Vào & Ra, TCP+UDP)"),
+                Dock = DockStyle.Fill,
+                AutoEllipsis = true
             };
-            btnDefaultPorts = new Button { Text = Utils.T("Fill Malware Ports", "Nạp cổng nguy hiểm"), Location = new Point(540, 8), Size = new Size(148, 26), Anchor = AnchorStyles.Top | AnchorStyles.Right };
+            btnDefaultPorts = new Button { Text = Utils.T("Fill Malware Ports", "Nạp cổng nguy hiểm"), AutoSize = true, MinimumSize = new Size(138, 26), Height = 26, Margin = new Padding(6, 0, 6, 0) };
             btnDefaultPorts.Click += (_, _) => FillDefaultMalwarePorts();
-            btnImportUrlIps = new Button { Text = Utils.T("Load IP URL...", "Tải IP từ URL..."), Location = new Point(694, 8), Size = new Size(170, 26), Anchor = AnchorStyles.Top | AnchorStyles.Right };
+            btnImportUrlIps = new Button { Text = Utils.T("Load IP URL...", "Tải IP từ URL..."), AutoSize = true, MinimumSize = new Size(138, 26), Height = 26, Margin = new Padding(0) };
             btnImportUrlIps.Click += async (_, _) => await ImportIpsFromUrlAsync();
+            tlpIpTop.Controls.Add(chkEnablePortBlocklist, 0, 0);
+            tlpIpTop.Controls.Add(btnDefaultPorts, 1, 0);
+            tlpIpTop.Controls.Add(btnImportUrlIps, 2, 0);
 
             tpIpPort.Controls.Add(new Label
             {
@@ -210,11 +225,26 @@ namespace LinuxFWController
                 Font = new Font("Consolas", 9.5f)
             };
 
-            tpIpPort.Controls.AddRange(new Control[] { chkEnablePortBlocklist, btnDefaultPorts, btnImportUrlIps, txtPorts, btnImportFileIps, txtIps });
+            tpIpPort.Controls.AddRange(new Control[] { tlpIpTop, txtPorts, btnImportFileIps, txtIps });
 
             // --- Tab 3: Subscriptions ---
-            tpSubs.Controls.Add(new Label { Text = Utils.T("Auto-update schedule:", "Lịch tự động cập nhật:"), Location = new Point(12, 14), AutoSize = true });
-            cmbAutoUpdate = new ComboBox { Location = new Point(165, 10), Width = 220, DropDownStyle = ComboBoxStyle.DropDownList };
+            var tlpSubTop = new TableLayoutPanel
+            {
+                Location = new Point(12, 8),
+                Size = new Size(854, 30),
+                Anchor = AnchorStyles.Top | AnchorStyles.Left | AnchorStyles.Right,
+                ColumnCount = 5,
+                RowCount = 1,
+                BackColor = Color.Transparent
+            };
+            tlpSubTop.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
+            tlpSubTop.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100f));
+            tlpSubTop.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
+            tlpSubTop.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
+            tlpSubTop.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
+
+            var lblAutoUpd = new Label { Text = Utils.T("Auto-update schedule:", "Lịch tự cập nhật:"), AutoSize = true, Margin = new Padding(0, 6, 8, 0) };
+            cmbAutoUpdate = new ComboBox { Dock = DockStyle.Fill, MaximumSize = new Size(260, 26), DropDownStyle = ComboBoxStyle.DropDownList, Margin = new Padding(0, 2, 10, 0) };
             cmbAutoUpdate.Items.AddRange(new object[]
             {
                 new IntervalOption(0, Utils.T("Manual only", "Chỉ cập nhật thủ công")),
@@ -222,12 +252,18 @@ namespace LinuxFWController
                 new IntervalOption(168, Utils.T("Weekly (every 7 days)", "Hàng tuần (mỗi 7 ngày)"))
             });
 
-            btnSubAdd = new Button { Text = Utils.T("Add Subscription...", "Thêm URL..."), Location = new Point(504, 9), Size = new Size(134, 26), Anchor = AnchorStyles.Top | AnchorStyles.Right };
+            btnSubAdd = new Button { Text = Utils.T("Add Subscription...", "Thêm URL..."), AutoSize = true, MinimumSize = new Size(118, 26), Height = 26, Margin = new Padding(0, 1, 6, 0) };
             btnSubAdd.Click += (_, _) => AddSubscription();
-            btnSubRemove = new Button { Text = Utils.T("Remove", "Xóa"), Location = new Point(644, 9), Size = new Size(88, 26), Anchor = AnchorStyles.Top | AnchorStyles.Right };
+            btnSubRemove = new Button { Text = Utils.T("Remove", "Xóa"), AutoSize = true, MinimumSize = new Size(74, 26), Height = 26, Margin = new Padding(0, 1, 6, 0) };
             btnSubRemove.Click += (_, _) => RemoveSelectedSubscriptions();
-            btnSubUpdateNow = new Button { Text = Utils.T("Update Now", "Cập nhật ngay"), Location = new Point(738, 9), Size = new Size(128, 26), Anchor = AnchorStyles.Top | AnchorStyles.Right };
+            btnSubUpdateNow = new Button { Text = Utils.T("Update Now", "Cập nhật ngay"), AutoSize = true, MinimumSize = new Size(114, 26), Height = 26, Margin = new Padding(0, 1, 0, 0) };
             btnSubUpdateNow.Click += async (_, _) => await SyncAllAsync();
+
+            tlpSubTop.Controls.Add(lblAutoUpd, 0, 0);
+            tlpSubTop.Controls.Add(cmbAutoUpdate, 1, 0);
+            tlpSubTop.Controls.Add(btnSubAdd, 2, 0);
+            tlpSubTop.Controls.Add(btnSubRemove, 3, 0);
+            tlpSubTop.Controls.Add(btnSubUpdateNow, 4, 0);
 
             listSubs = new ListView
             {
@@ -254,7 +290,7 @@ namespace LinuxFWController
             Utils.SetDoubleBuffering(listSubs, true);
             ListViewSortHelper.Attach(listSubs, col => col switch { 3 => SortColumnKind.DateTime, 4 => SortColumnKind.Numeric, _ => SortColumnKind.Text });
 
-            tpSubs.Controls.AddRange(new Control[] { cmbAutoUpdate, btnSubAdd, btnSubRemove, btnSubUpdateNow, listSubs });
+            tpSubs.Controls.AddRange(new Control[] { tlpSubTop, listSubs });
 
             // --- Bottom buttons ---
             btnReload = new Button { Text = Utils.T("Reload", "Tải lại"), Location = new Point(12, 578), Size = new Size(96, 30), Anchor = AnchorStyles.Bottom | AnchorStyles.Left };

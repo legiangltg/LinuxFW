@@ -46,6 +46,18 @@ func normalizeServerConfig(cfg *model.ServerConfig, fallbackSshPort int) {
 	default:
 		cfg.IcmpPingMode = "AllowAll"
 	}
+	if cfg.AppExceptions == nil {
+		cfg.AppExceptions = []model.AppException{}
+	}
+	if cfg.LanRules == nil {
+		cfg.LanRules = []model.LanIpRule{}
+	}
+	if cfg.DockerRules == nil {
+		cfg.DockerRules = []model.DockerContainerRule{}
+	}
+	if cfg.Schedules == nil {
+		cfg.Schedules = []model.ScheduleRule{}
+	}
 }
 
 func LoadConfig(cfgPath string, fallbackSshPort int) (model.ServerConfig, error) {

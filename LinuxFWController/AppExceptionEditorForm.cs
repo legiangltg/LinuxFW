@@ -14,6 +14,7 @@ namespace LinuxFWController
         private readonly TextBox txtTarget, txtOutTcp, txtOutUdp, txtInTcp, txtInUdp, txtSha256, txtComment;
         private readonly CheckBox chkDisabled, chkLanOnly;
         private readonly Button btnPickRemote, btnFetchSha;
+        private readonly Label lblPolicyHelp;
 
         public AppException Result { get; }
 
@@ -27,7 +28,7 @@ namespace LinuxFWController
             this.FormBorderStyle = FormBorderStyle.FixedDialog;
             this.MaximizeBox = false; this.MinimizeBox = false;
             this.StartPosition = FormStartPosition.CenterParent;
-            this.ClientSize = new Size(540, 396);
+            this.ClientSize = new Size(540, 424);
 
             int y = 14;
             Controls.Add(new Label { Text = Utils.T("Subject Type:", "Loại đối tượng:"), Location = new Point(14, y + 3), AutoSize = true });
@@ -45,26 +46,36 @@ namespace LinuxFWController
 
             Controls.Add(new Label { Text = Utils.T("Policy:", "Chính sách:"), Location = new Point(14, y + 3), AutoSize = true });
             cmbPolicyKind = new ComboBox { Location = new Point(145, y), Width = 380, DropDownStyle = ComboBoxStyle.DropDownList };
-            cmbPolicyKind.Items.AddRange(new object[] { "HardBlock", "OnlySpecifiedPorts", "OutboundOnly", "UnrestrictedTcpUdp", "NoRestrictions", "RuleList" });
-            cmbPolicyKind.SelectedItem = Result.PolicyKind;
-            if (cmbPolicyKind.SelectedIndex < 0) cmbPolicyKind.SelectedIndex = 1;
-            y += 30;
+            cmbPolicyKind.Items.AddRange(new object[]
+            {
+                new NativeBackendItem("HardBlock", Utils.T("HardBlock (Block all IN & OUT)", "HardBlock — Chặn cứng cả Vào & Ra")),
+                new NativeBackendItem("OnlySpecifiedPorts", Utils.T("OnlySpecifiedPorts (Per-direction ports)", "OnlySpecifiedPorts — Chỉ mở các cổng nhập bên dưới")),
+                new NativeBackendItem("OutboundOnly", Utils.T("OutboundOnly (Allow OUT, Block IN)", "OutboundOnly — Mở hết Chiều Ra, chặn Chiều Vào")),
+                new NativeBackendItem("UnrestrictedTcpUdp", Utils.T("UnrestrictedTcpUdp (Allow TCP+UDP)", "UnrestrictedTcpUdp — Mở TCP & UDP cả 2 chiều")),
+                new NativeBackendItem("NoRestrictions", Utils.T("NoRestrictions (Allow All traffic)", "NoRestrictions — Không hạn chế (mọi giao thức)")),
+                new NativeBackendItem("RuleList", Utils.T("RuleList (Granular IN / OUT rules)", "RuleList — Danh sách quy tắc chi tiết theo từng chiều"))
+            });
+            SelectPolicy(Result.PolicyKind);
+            y += 27;
+
+            lblPolicyHelp = new Label { Location = new Point(145, y), Size = new Size(380, 18), ForeColor = SystemColors.GrayText, AutoEllipsis = true };
+            y += 22;
 
             chkLanOnly = new CheckBox { Text = Utils.T("Restrict to Local Network (LAN only)", "Chỉ cho phép trong mạng LAN"), Location = new Point(145, y), AutoSize = true, Checked = Result.RestrictToLan };
             y += 26;
             chkDisabled = new CheckBox { Text = Utils.T("Disabled (pause this rule)", "Tạm tắt quy tắc này"), Location = new Point(145, y), AutoSize = true, Checked = Result.Disabled };
             y += 28;
 
-            Controls.Add(new Label { Text = "Out TCP Ports:", Location = new Point(14, y + 3), AutoSize = true });
-            txtOutTcp = new TextBox { Location = new Point(145, y), Width = 140, Text = Result.OutTcpPorts ?? "" };
-            Controls.Add(new Label { Text = "Out UDP:", Location = new Point(298, y + 3), AutoSize = true });
-            txtOutUdp = new TextBox { Location = new Point(385, y), Width = 140, Text = Result.OutUdpPorts ?? "" };
+            Controls.Add(new Label { Text = Utils.T("⬇ In TCP Ports:", "⬇ Cổng Vào TCP:"), Location = new Point(14, y + 3), AutoSize = true });
+            txtInTcp = new TextBox { Location = new Point(145, y), Width = 140, Text = Result.InTcpPorts ?? "" };
+            Controls.Add(new Label { Text = Utils.T("⬇ In UDP:", "⬇ Vào UDP:"), Location = new Point(298, y + 3), AutoSize = true });
+            txtInUdp = new TextBox { Location = new Point(385, y), Width = 140, Text = Result.InUdpPorts ?? "" };
             y += 30;
 
-            Controls.Add(new Label { Text = "In TCP Ports:", Location = new Point(14, y + 3), AutoSize = true });
-            txtInTcp = new TextBox { Location = new Point(145, y), Width = 140, Text = Result.InTcpPorts ?? "" };
-            Controls.Add(new Label { Text = "In UDP:", Location = new Point(298, y + 3), AutoSize = true });
-            txtInUdp = new TextBox { Location = new Point(385, y), Width = 140, Text = Result.InUdpPorts ?? "" };
+            Controls.Add(new Label { Text = Utils.T("⬆ Out TCP Ports:", "⬆ Cổng Ra TCP:"), Location = new Point(14, y + 3), AutoSize = true });
+            txtOutTcp = new TextBox { Location = new Point(145, y), Width = 140, Text = Result.OutTcpPorts ?? "" };
+            Controls.Add(new Label { Text = Utils.T("⬆ Out UDP:", "⬆ Ra UDP:"), Location = new Point(298, y + 3), AutoSize = true });
+            txtOutUdp = new TextBox { Location = new Point(385, y), Width = 140, Text = Result.OutUdpPorts ?? "" };
             y += 30;
 
             Controls.Add(new Label { Text = Utils.T("SHA-256 Guard:", "Hash Guard (SHA-256):"), Location = new Point(14, y + 3), AutoSize = true });
@@ -82,7 +93,7 @@ namespace LinuxFWController
             btnOk.Click += (_, _) => Save();
             var btnCancel = new Button { Text = Utils.T("Cancel", "Hủy"), DialogResult = DialogResult.Cancel, Location = new Point(434, y), Size = new Size(90, 30) };
             this.AcceptButton = btnOk; this.CancelButton = btnCancel;
-            Controls.AddRange(new Control[] { cmbSubjectKind, txtTarget, btnPickRemote, cmbPolicyKind, chkLanOnly, chkDisabled, txtOutTcp, txtOutUdp, txtInTcp, txtInUdp, txtSha256, btnFetchSha, txtComment, btnOk, btnCancel });
+            Controls.AddRange(new Control[] { cmbSubjectKind, txtTarget, btnPickRemote, cmbPolicyKind, lblPolicyHelp, chkLanOnly, chkDisabled, txtOutTcp, txtOutUdp, txtInTcp, txtInUdp, txtSha256, btnFetchSha, txtComment, btnOk, btnCancel });
             cmbPolicyKind.SelectedIndexChanged += (_, _) => TogglePorts();
             cmbSubjectKind.SelectedIndexChanged += (_, _) => ToggleSubject();
             TogglePorts();
@@ -90,10 +101,32 @@ namespace LinuxFWController
             Utils.ApplyTheme(this, cfg);
         }
 
+        private void SelectPolicy(string? policyKind)
+        {
+            for (int i = 0; i < cmbPolicyKind.Items.Count; i++)
+            {
+                if (cmbPolicyKind.Items[i] is NativeBackendItem it && string.Equals(it.Value, policyKind, StringComparison.OrdinalIgnoreCase))
+                {
+                    cmbPolicyKind.SelectedIndex = i;
+                    return;
+                }
+            }
+            cmbPolicyKind.SelectedIndex = 1;
+        }
+
+        private string SelectedPolicyValue => (cmbPolicyKind.SelectedItem as NativeBackendItem)?.Value ?? "UnrestrictedTcpUdp";
+
         private void TogglePorts()
         {
-            bool en = string.Equals(cmbPolicyKind.SelectedItem?.ToString(), "OnlySpecifiedPorts", StringComparison.OrdinalIgnoreCase);
+            string pol = SelectedPolicyValue;
+            bool en = string.Equals(pol, "OnlySpecifiedPorts", StringComparison.OrdinalIgnoreCase);
             txtOutTcp.Enabled = txtOutUdp.Enabled = txtInTcp.Enabled = txtInUdp.Enabled = en;
+            lblPolicyHelp.Text = pol switch
+            {
+                "RuleList" => Utils.T("Use ⬇ Allow/Block IN & ⬆ Allow/Block OUT buttons or Ports tab for granular rules.", "Dùng các nút ⬇ Mở/Chặn Vào & ⬆ Mở/Chặn Ra hoặc tab Cổng để chỉnh luật chi tiết."),
+                "OnlySpecifiedPorts" => Utils.T("Enter allowed port numbers/ranges per direction (e.g. 80,443 or 8000-8010).", "Nhập cổng cho phép theo từng chiều bên dưới (vd: 80,443 hoặc 8000-8010)."),
+                _ => Utils.T("Preset applies immediately to all ports for this target.", "Chính sách áp dụng cho toàn bộ cổng của đối tượng theo hướng đã chọn.")
+            };
         }
 
         private void ToggleSubject()
@@ -212,7 +245,7 @@ namespace LinuxFWController
         {
             Result.SubjectKind = cmbSubjectKind.SelectedItem?.ToString() ?? "Executable";
             Result.Target = string.IsNullOrWhiteSpace(txtTarget.Text) ? "*" : txtTarget.Text.Trim();
-            Result.PolicyKind = cmbPolicyKind.SelectedItem?.ToString() ?? "UnrestrictedTcpUdp";
+            Result.PolicyKind = SelectedPolicyValue;
             Result.RestrictToLan = chkLanOnly.Checked;
             Result.Disabled = chkDisabled.Checked;
             Result.OutTcpPorts = txtOutTcp.Text.Trim();

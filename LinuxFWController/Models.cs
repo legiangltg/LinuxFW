@@ -203,27 +203,37 @@ namespace LinuxFWController
 
     public sealed class LinuxFwServerConfig
     {
+        private DaemonBlocklistConfig _blocklists = new();
+        private AutoBanConfig _autoBan = new();
+        private WebhookConfig _webhook = new();
+        private List<AppException> _appExceptions = new();
+        private List<LanIpRule> _lanRules = new();
+        private List<DockerContainerRule> _dockerRules = new();
+        private List<ScheduleRule> _schedules = new();
+
         [JsonPropertyName("mode")] public string Mode { get; set; } = "Normal"; // Normal | AllowOutgoing | BlockAll | LanOnly | Learning | Disabled
         [JsonPropertyName("protectedSshPort")] public int ProtectedSshPort { get; set; } = 22;
-        [JsonPropertyName("allowLocalSubnet")] public bool AllowLocalSubnet { get; set; } = true;
+        [JsonPropertyName("allowLocalSubnet")] public bool AllowLocalSubnet { get; set; } = false;
         [JsonPropertyName("enableExeHashGuard")] public bool EnableExeHashGuard { get; set; }
         [JsonPropertyName("enablePortScanProtect")] public bool EnablePortScanProtect { get; set; } = true;
         [JsonPropertyName("enableRawSocketBlock")] public bool EnableRawSocketBlock { get; set; }
         [JsonPropertyName("icmpPingMode")] public string IcmpPingMode { get; set; } = "AllowAll"; // AllowAll | BlockInternet | BlockAll
         [JsonPropertyName("dockerDefaultOutbound")] public string? DockerDefaultOutbound { get; set; } // ""/AllowAll | BlockInternet | BlockAll
         [JsonPropertyName("blockedInterfaces")] public List<string>? BlockedInterfaces { get; set; }
-        [JsonPropertyName("blocklists")] public DaemonBlocklistConfig Blocklists { get; set; } = new();
-        [JsonPropertyName("autoBan")] public AutoBanConfig AutoBan { get; set; } = new();
-        [JsonPropertyName("webhook")] public WebhookConfig Webhook { get; set; } = new();
-        [JsonPropertyName("appExceptions")] public List<AppException> AppExceptions { get; set; } = new();
-        [JsonPropertyName("lanRules")] public List<LanIpRule> LanRules { get; set; } = new();
-        [JsonPropertyName("dockerRules")] public List<DockerContainerRule> DockerRules { get; set; } = new();
-        [JsonPropertyName("schedules")] public List<ScheduleRule> Schedules { get; set; } = new();
+        [JsonPropertyName("blocklists")] public DaemonBlocklistConfig Blocklists { get => _blocklists; set => _blocklists = value ?? new(); }
+        [JsonPropertyName("autoBan")] public AutoBanConfig AutoBan { get => _autoBan; set => _autoBan = value ?? new(); }
+        [JsonPropertyName("webhook")] public WebhookConfig Webhook { get => _webhook; set => _webhook = value ?? new(); }
+        [JsonPropertyName("appExceptions")] public List<AppException> AppExceptions { get => _appExceptions; set => _appExceptions = value ?? new(); }
+        [JsonPropertyName("lanRules")] public List<LanIpRule> LanRules { get => _lanRules; set => _lanRules = value ?? new(); }
+        [JsonPropertyName("dockerRules")] public List<DockerContainerRule> DockerRules { get => _dockerRules; set => _dockerRules = value ?? new(); }
+        [JsonPropertyName("schedules")] public List<ScheduleRule> Schedules { get => _schedules; set => _schedules = value ?? new(); }
         [JsonPropertyName("updatedAtUtc")] public DateTime UpdatedAtUtc { get; set; } = DateTime.UtcNow;
     }
 
     public sealed class HostStatusSnapshot
     {
+        private LinuxFwServerConfig _config = new();
+
         [JsonPropertyName("daemonVersion")] public string DaemonVersion { get; set; } = string.Empty;
         [JsonPropertyName("osPrettyName")] public string OSPrettyName { get; set; } = string.Empty;
         [JsonPropertyName("distroId")] public string DistroID { get; set; } = string.Empty;
@@ -238,7 +248,7 @@ namespace LinuxFWController
         [JsonPropertyName("appExceptionsCount")] public int AppExceptionsCount { get; set; }
         [JsonPropertyName("lanRulesCount")] public int LanRulesCount { get; set; }
         [JsonPropertyName("schedulesCount")] public int SchedulesCount { get; set; }
-        [JsonPropertyName("config")] public LinuxFwServerConfig Config { get; set; } = new();
+        [JsonPropertyName("config")] public LinuxFwServerConfig Config { get => _config; set => _config = value ?? new(); }
     }
 
     internal static class FleetSyncHelper
@@ -379,14 +389,19 @@ namespace LinuxFWController
 
     public sealed class AppConfig
     {
+        private List<SshHostProfile> _hosts = new();
+        private List<BlocklistSubscription> _subscriptions = new();
+        private Dictionary<string, string> _connectionNotes = new();
+        private List<string> _completedWizardHostIds = new();
+
         public string Language { get; set; } = "auto";
         public string UiTheme { get; set; } = "auto";
         public ExitRestoreBehavior ExitBehavior { get; set; } = ExitRestoreBehavior.RestoreOriginalOnExit;
         public string ActiveHostId { get; set; } = string.Empty;
-        public List<SshHostProfile> Hosts { get; set; } = new();
-        public List<BlocklistSubscription> Subscriptions { get; set; } = new();
+        public List<SshHostProfile> Hosts { get => _hosts; set => _hosts = value ?? new(); }
+        public List<BlocklistSubscription> Subscriptions { get => _subscriptions; set => _subscriptions = value ?? new(); }
         public int BlocklistSyncHours { get; set; } = 24;
-        public Dictionary<string, string> ConnectionNotes { get; set; } = new();
+        public Dictionary<string, string> ConnectionNotes { get => _connectionNotes; set => _connectionNotes = value ?? new(); }
         public bool NotifyOnBlockedInbound { get; set; } = false;
         public bool NotifyOnBlockedOutbound { get; set; } = true;
         public bool SuppressPopupsInFullscreen { get; set; } = true;
@@ -397,10 +412,13 @@ namespace LinuxFWController
         public bool ConnectionsShowListen { get; set; } = true;
         public bool ConnectionsShowActive { get; set; } = true;
         public bool ConnectionsShowBlocked { get; set; } = true;
+        public bool ConnectionsShowInbound { get; set; } = true;
+        public bool ConnectionsShowOutbound { get; set; } = true;
         public bool ConnectionsProcessTree { get; set; } = false;
         public int ConnectionsRefreshSeconds { get; set; } = 3;
         public bool AutoBackupOnChange { get; set; } = true;
         public bool AutoConnectLastHostOnStartup { get; set; } = false;
+        public List<string> CompletedWizardHostIds { get => _completedWizardHostIds; set => _completedWizardHostIds = value ?? new(); }
 
         public SshHostProfile? GetActiveHost()
         {

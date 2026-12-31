@@ -47,22 +47,28 @@ namespace LinuxFWController
 
             var grpAuth = new GroupBox { Text = Utils.T("SSH Authentication", "Xác thực SSH"), Location = new Point(14, y), Size = new Size(436, 122) };
             rbPassword = new RadioButton { Text = Utils.T("Password:", "Mật khẩu:"), Location = new Point(12, 22), AutoSize = true, Checked = profile.AuthKind == SshAuthKind.Password };
-            txtPass = new TextBox { Location = new Point(130, 20), Width = 290, UseSystemPasswordChar = true, Text = Utils.UnprotectSecret(profile.EncryptedPassword) };
+            txtPass = new TextBox { Location = new Point(130, 20), Width = 232, UseSystemPasswordChar = true, Text = Utils.UnprotectSecret(profile.EncryptedPassword) };
+            var chkShowPass = new CheckBox { Text = Utils.T("Show", "Hiện"), Location = new Point(368, 22), AutoSize = true };
+            chkShowPass.CheckedChanged += (_, _) => txtPass.UseSystemPasswordChar = !chkShowPass.Checked;
             rbKey = new RadioButton { Text = Utils.T("Private Key:", "Private Key:"), Location = new Point(12, 54), AutoSize = true, Checked = profile.AuthKind == SshAuthKind.PrivateKey };
             txtKeyPath = new TextBox { Location = new Point(130, 52), Width = 212, Text = profile.PrivateKeyPath };
             var btnBrowseKey = new Button { Text = "...", Location = new Point(348, 51), Size = new Size(72, 24) };
             btnBrowseKey.Click += (_, _) => { using var ofd = new OpenFileDialog(); if (ofd.ShowDialog(this) == DialogResult.OK) txtKeyPath.Text = ofd.FileName; };
             grpAuth.Controls.Add(new Label { Text = Utils.T("Key Passphrase:", "Mật khẩu Key:"), Location = new Point(28, 86), AutoSize = true });
-            txtPassphrase = new TextBox { Location = new Point(130, 83), Width = 290, UseSystemPasswordChar = true, Text = Utils.UnprotectSecret(profile.EncryptedPassphrase) };
-            grpAuth.Controls.AddRange(new Control[] { rbPassword, txtPass, rbKey, txtKeyPath, btnBrowseKey, txtPassphrase });
+            txtPassphrase = new TextBox { Location = new Point(130, 83), Width = 232, UseSystemPasswordChar = true, Text = Utils.UnprotectSecret(profile.EncryptedPassphrase) };
+            var chkShowPhrase = new CheckBox { Text = Utils.T("Show", "Hiện"), Location = new Point(368, 85), AutoSize = true };
+            chkShowPhrase.CheckedChanged += (_, _) => txtPassphrase.UseSystemPasswordChar = !chkShowPhrase.Checked;
+            grpAuth.Controls.AddRange(new Control[] { rbPassword, txtPass, chkShowPass, rbKey, txtKeyPath, btnBrowseKey, txtPassphrase, chkShowPhrase });
             y += 130;
 
             var grpSudo = new GroupBox { Text = Utils.T("Root / Sudo Escalation", "Quyền quản trị (root / sudo)"), Location = new Point(14, y), Size = new Size(436, 86) };
             chkUseSudo = new CheckBox { Text = Utils.T("Use sudo for non-root user", "Dùng sudo nếu không phải root"), Location = new Point(12, 20), AutoSize = true, Checked = profile.UseSudo };
             chkSudoSame = new CheckBox { Text = Utils.T("Same as SSH password", "Dùng chung mật khẩu SSH"), Location = new Point(220, 20), AutoSize = true, Checked = profile.SudoSameAsSshPassword };
             grpSudo.Controls.Add(new Label { Text = Utils.T("Sudo Password:", "Mật khẩu sudo:"), Location = new Point(12, 50), AutoSize = true });
-            txtSudoPw = new TextBox { Location = new Point(130, 47), Width = 290, UseSystemPasswordChar = true, Text = Utils.UnprotectSecret(profile.EncryptedSudoPassword) };
-            grpSudo.Controls.AddRange(new Control[] { chkUseSudo, chkSudoSame, txtSudoPw });
+            txtSudoPw = new TextBox { Location = new Point(130, 47), Width = 232, UseSystemPasswordChar = true, Text = Utils.UnprotectSecret(profile.EncryptedSudoPassword) };
+            var chkShowSudo = new CheckBox { Text = Utils.T("Show", "Hiện"), Location = new Point(368, 49), AutoSize = true };
+            chkShowSudo.CheckedChanged += (_, _) => txtSudoPw.UseSystemPasswordChar = !chkShowSudo.Checked;
+            grpSudo.Controls.AddRange(new Control[] { chkUseSudo, chkSudoSame, txtSudoPw, chkShowSudo });
             y += 94;
 
             var grpJump = new GroupBox { Text = Utils.T("SSH Jump Host / Bastion (Optional)", "SSH Jump Host / Bastion (Đi qua máy trung gian)"), Location = new Point(14, y), Size = new Size(436, 204) };
@@ -74,14 +80,18 @@ namespace LinuxFWController
             grpJump.Controls.Add(new Label { Text = Utils.T("Jump User:", "User Bastion:"), Location = new Point(12, 82), AutoSize = true });
             txtJumpUser = new TextBox { Location = new Point(130, 79), Width = 290, Text = string.IsNullOrWhiteSpace(profile.JumpUsername) ? "root" : profile.JumpUsername };
             rbJumpPass = new RadioButton { Text = Utils.T("Jump Pass:", "Mật khẩu Jump:"), Location = new Point(12, 110), AutoSize = true, Checked = profile.JumpAuthKind == SshAuthKind.Password };
-            txtJumpPass = new TextBox { Location = new Point(130, 108), Width = 290, UseSystemPasswordChar = true, Text = Utils.UnprotectSecret(profile.JumpEncryptedPassword) };
+            txtJumpPass = new TextBox { Location = new Point(130, 108), Width = 232, UseSystemPasswordChar = true, Text = Utils.UnprotectSecret(profile.JumpEncryptedPassword) };
+            var chkShowJumpPw = new CheckBox { Text = Utils.T("Show", "Hiện"), Location = new Point(368, 110), AutoSize = true };
+            chkShowJumpPw.CheckedChanged += (_, _) => txtJumpPass.UseSystemPasswordChar = !chkShowJumpPw.Checked;
             rbJumpKey = new RadioButton { Text = Utils.T("Jump Key:", "Private Key:"), Location = new Point(12, 140), AutoSize = true, Checked = profile.JumpAuthKind == SshAuthKind.PrivateKey };
             txtJumpKeyPath = new TextBox { Location = new Point(130, 138), Width = 212, Text = profile.JumpPrivateKeyPath };
             btnJumpBrowse = new Button { Text = "...", Location = new Point(348, 137), Size = new Size(72, 24) };
             btnJumpBrowse.Click += (_, _) => { using var ofd = new OpenFileDialog(); if (ofd.ShowDialog(this) == DialogResult.OK) txtJumpKeyPath.Text = ofd.FileName; };
             grpJump.Controls.Add(new Label { Text = Utils.T("Passphrase:", "Mật khẩu Key:"), Location = new Point(28, 170), AutoSize = true });
-            txtJumpPassphrase = new TextBox { Location = new Point(130, 167), Width = 290, UseSystemPasswordChar = true, Text = Utils.UnprotectSecret(profile.JumpEncryptedPassphrase) };
-            grpJump.Controls.AddRange(new Control[] { chkUseJump, txtJumpHost, numJumpPort, txtJumpUser, rbJumpPass, txtJumpPass, rbJumpKey, txtJumpKeyPath, btnJumpBrowse, txtJumpPassphrase });
+            txtJumpPassphrase = new TextBox { Location = new Point(130, 167), Width = 232, UseSystemPasswordChar = true, Text = Utils.UnprotectSecret(profile.JumpEncryptedPassphrase) };
+            var chkShowJumpPhrase = new CheckBox { Text = Utils.T("Show", "Hiện"), Location = new Point(368, 169), AutoSize = true };
+            chkShowJumpPhrase.CheckedChanged += (_, _) => txtJumpPassphrase.UseSystemPasswordChar = !chkShowJumpPhrase.Checked;
+            grpJump.Controls.AddRange(new Control[] { chkUseJump, txtJumpHost, numJumpPort, txtJumpUser, rbJumpPass, txtJumpPass, chkShowJumpPw, rbJumpKey, txtJumpKeyPath, btnJumpBrowse, txtJumpPassphrase, chkShowJumpPhrase });
             y += 214;
 
             var btnTest = new Button { Text = Utils.T("Test SSH", "Kiểm tra SSH"), Location = new Point(14, y), Size = new Size(125, 30) };
@@ -94,16 +104,16 @@ namespace LinuxFWController
 
             void SyncUi()
             {
-                txtPass.Enabled = rbPassword.Checked;
-                txtKeyPath.Enabled = txtPassphrase.Enabled = rbKey.Checked;
+                txtPass.Enabled = chkShowPass.Enabled = rbPassword.Checked;
+                txtKeyPath.Enabled = txtPassphrase.Enabled = chkShowPhrase.Enabled = rbKey.Checked;
                 bool sudoNeeded = chkUseSudo.Checked && !string.Equals(txtUser.Text.Trim(), "root", StringComparison.Ordinal);
                 chkSudoSame.Enabled = sudoNeeded;
-                txtSudoPw.Enabled = sudoNeeded && !chkSudoSame.Checked;
+                txtSudoPw.Enabled = chkShowSudo.Enabled = sudoNeeded && !chkSudoSame.Checked;
 
                 bool j = chkUseJump.Checked;
                 txtJumpHost.Enabled = numJumpPort.Enabled = txtJumpUser.Enabled = rbJumpPass.Enabled = rbJumpKey.Enabled = j;
-                txtJumpPass.Enabled = j && rbJumpPass.Checked;
-                txtJumpKeyPath.Enabled = btnJumpBrowse.Enabled = txtJumpPassphrase.Enabled = j && rbJumpKey.Checked;
+                txtJumpPass.Enabled = chkShowJumpPw.Enabled = j && rbJumpPass.Checked;
+                txtJumpKeyPath.Enabled = btnJumpBrowse.Enabled = txtJumpPassphrase.Enabled = chkShowJumpPhrase.Enabled = j && rbJumpKey.Checked;
             }
             rbPassword.CheckedChanged += (_, _) => SyncUi();
             chkUseSudo.CheckedChanged += (_, _) => SyncUi();

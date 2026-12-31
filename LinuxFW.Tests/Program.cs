@@ -452,6 +452,60 @@ namespace LinuxFW.Tests
             Assert(fwdDet.Installed && fwdDet.Running && fwdDet.DefaultZone == "public" && fwdDet.AllZones.Count == 3 && fwdDet.Zones["public"].Masquerade && fwdDet.Zones["public"].RichRules.Count == 1, "ParseFirewalldDetails extracts zones, masquerade, services, ports, and rich rules");
             string fwdCmd = StandaloneFirewallHelper.BuildFwdZoneOpCommand(true, "public", "--add-port=9090/tcp");
             Assert(fwdCmd.Contains("--permanent --zone='public'") && fwdCmd.EndsWith("&& firewall-cmd --reload"), "BuildFwdZoneOpCommand adds permanent zone rule and reloads");
+
+            // Independent Inbound vs Outbound alert selection
+            var inLog = new BlockLogEntry { Id = "in-1", TimestampUtc = DateTime.UtcNow, EventType = "BLOCK", Direction = "In", Protocol = "TCP", LocalPort = 8080, RemoteIP = "1.2.3.4", ExePath = "" };
+            var outLog = new BlockLogEntry { Id = "out-1", TimestampUtc = DateTime.UtcNow.AddSeconds(1), EventType = "BLOCK", Direction = "Out", Protocol = "TCP", RemotePort = 443, RemoteIP = "8.8.8.8", ExePath = "/usr/bin/curl" };
+            var pickedInOnly = LinuxRuleDiagnostics.SelectAlertCandidate(new[] { inLog, outLog }, true, false, DateTime.MinValue, new HashSet<string>(), new Dictionary<string, DateTime>(), DateTime.UtcNow);
+            var pickedOutOnly = LinuxRuleDiagnostics.SelectAlertCandidate(new[] { inLog, outLog }, false, true, DateTime.MinValue, new HashSet<string>(), new Dictionary<string, DateTime>(), DateTime.UtcNow);
+            Assert(pickedInOnly == inLog && pickedOutOnly == outLog, "SelectAlertCandidate isolates Inbound and Outbound alerts independently");
+            var defCfg = new AppConfig();
+            Assert(defCfg.ConnectionsShowInbound && defCfg.ConnectionsShowOutbound, "AppConfig enables independent Inbound & Outbound connection filters by default");
+
+            // TinyWall strict default-deny & Startup Wizard helper tests
+            var strictSrv = new LinuxFwServerConfig();
+            Assert(!strictSrv.AllowLocalSubnet, "LinuxFwServerConfig defaults AllowLocalSubnet to false (TinyWall deny-LAN default)");
+            Assert(defCfg.CompletedWizardHostIds != null, "AppConfig initializes CompletedWizardHostIds");
+
+            var optDnsOnly = new InitialSetupOptions
+            {
+                AllowLocalSubnet = false,
+                AllowAdminSshIp = true,
+                AllowSshDaemon = true,
+                AllowStandardDns = true,
+                AllowMdnsLlmnr = false,
+                AllowNtp = true,
+                AllowDhcp = false,
+                AllowPackageManagers = false,
+                CustomInboundTcpPorts = "80,443",
+                CustomInboundUdpPorts = "51820",
+                DockerDefaultOutbound = "BlockInternet",
+                EnablePortBlocklist = true
+            };
+            InitialSetupHelper.ApplySelections(strictSrv, optDnsOnly, "172.16.10.25");
+            var dnsRule = strictSrv.AppExceptions.Find(x => x.Id == "sys-dns-resolved");
+            Assert(!strictSrv.AllowLocalSubnet && dnsRule != null && dnsRule.OutTcpPorts == "53,853" && dnsRule.OutUdpPorts == "53", "InitialSetupHelper enables standard DNS without mDNS/LLMNR when AllowMdnsLlmnr=false");
+            Assert(strictSrv.LanRules.Exists(r => r.Address == "172.16.10.25") && strictSrv.AppExceptions.Exists(x => x.Id == "wizard-custom-in-ports") && strictSrv.DockerDefaultOutbound == "BlockInternet", "InitialSetupHelper creates Admin IP LAN rule, custom inbound ports, and Docker default policy");
+            var readBack = InitialSetupHelper.ReadFromConfig(strictSrv);
+            Assert(readBack.AllowSshDaemon && readBack.AllowStandardDns && !readBack.AllowMdnsLlmnr && readBack.AllowNtp && !readBack.AllowDhcp && readBack.CustomInboundTcpPorts == "80,443" && readBack.CustomInboundUdpPorts == "51820" && readBack.DockerDefaultOutbound == "BlockInternet", "InitialSetupHelper.ReadFromConfig round-trips TCP/UDP wizard selections");
+
+            // Batch queued alert selection tests
+            var bNow = DateTime.UtcNow;
+            var batchLogs = new[]
+            {
+                new BlockLogEntry { Id = "b1", TimestampUtc = bNow.AddSeconds(-3), EventType = "BLOCK", Direction = "Out", Protocol = "TCP", RemotePort = 443, RemoteIP = "1.1.1.1", ExePath = "/usr/bin/curl" },
+                new BlockLogEntry { Id = "b2", TimestampUtc = bNow.AddSeconds(-2), EventType = "BLOCK", Direction = "Out", Protocol = "TCP", RemotePort = 443, RemoteIP = "1.1.1.1", ExePath = "/usr/bin/curl" },
+                new BlockLogEntry { Id = "b3", TimestampUtc = bNow.AddSeconds(-1), EventType = "BLOCK", Direction = "Out", Protocol = "TCP", RemotePort = 80, RemoteIP = "9.9.9.9", ExePath = "/usr/bin/wget" },
+                new BlockLogEntry { Id = "b4", TimestampUtc = bNow, EventType = "BLOCK", Direction = "In", Protocol = "TCP", LocalPort = 8080, RemoteIP = "45.33.1.2", ExePath = "" }
+            };
+            var batch = LinuxRuleDiagnostics.SelectAlertBatch(batchLogs, true, true, DateTime.MinValue, new HashSet<string>(), new Dictionary<string, DateTime>(), bNow, null, 8);
+            Assert(batch.Count == 3 && batch[0].Id == "b4" && batch[1].Id == "b3" && batch[2].Id == "b2", "SelectAlertBatch queues multiple distinct IN/OUT alerts newest-first while deduplicating identical keys");
+
+            // Null-slice JSON from Go / legacy configs must not trigger ArgumentNullException("source")
+            string nullSlicesJson = @"{""mode"":""Normal"",""config"":{""appExceptions"":null,""lanRules"":null,""dockerRules"":null,""schedules"":null,""blocklists"":null}}";
+            var parsedNullSnap = Utils.DeserializeJson(nullSlicesJson, new HostStatusSnapshot());
+            var nullWizardOpts = InitialSetupHelper.ReadFromConfig(parsedNullSnap.Config);
+            Assert(parsedNullSnap.Config.AppExceptions != null && parsedNullSnap.Config.LanRules != null && !nullWizardOpts.AllowSshDaemon, "Null JSON collections normalize cleanly without ArgumentNullException in ReadFromConfig");
         }
     }
 }

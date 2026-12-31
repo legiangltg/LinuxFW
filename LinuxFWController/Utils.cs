@@ -282,7 +282,9 @@ namespace LinuxFWController
 
         internal static bool IsUserInFullscreenOrBusy()
         {
-            try { if (SHQueryUserNotificationState(out int st) == 0) return st == 2 || st == 3 || st == 4 || st == 7; } catch { }
+            // Only suppress during true Direct3D fullscreen games (3) or presentation mode (4),
+            // not QUNS_BUSY (2) or QUNS_APP (7) which Windows 10/11 triggers for ordinary windows/RDP.
+            try { if (SHQueryUserNotificationState(out int st) == 0) return st == 3 || st == 4; } catch { }
             return false;
         }
 

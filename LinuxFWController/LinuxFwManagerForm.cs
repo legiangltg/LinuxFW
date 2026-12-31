@@ -13,6 +13,7 @@ namespace LinuxFWController
         private readonly AppConfig Config;
         private readonly SshLinuxFwClient Ssh;
         private readonly TextBox txtSearch;
+        private readonly ComboBox cmbDirFilter;
         private readonly Label lblStatus;
         private readonly TabControl tabs;
         private readonly TabPage tpApps, tpPorts, tpIps, tpDom, tpDocker, tpIf, tpSys;
@@ -31,6 +32,16 @@ namespace LinuxFWController
         private bool ClosingStarted;
 
         private bool IsClosingOrDisposed => ClosingStarted || IsDisposed || Disposing;
+
+        protected override bool ProcessCmdKey(ref Message msg, Keys keyData)
+        {
+            if (keyData == Keys.Escape && txtSearch.Focused && txtSearch.TextLength > 0)
+            {
+                txtSearch.Clear();
+                return true;
+            }
+            return base.ProcessCmdKey(ref msg, keyData);
+        }
 
         private EventHandler AsyncAct(Func<Task> action) => async (_, _) => await RunActionAsync(action);
 
@@ -62,32 +73,78 @@ namespace LinuxFWController
             this.Icon = AppIcons.ShieldBlue;
             this.StartPosition = FormStartPosition.CenterParent;
             this.ClientSize = new Size(1080, 630);
-            this.MinimumSize = new Size(860, 480);
+            this.MinimumSize = new Size(940, 500);
+            this.KeyPreview = true;
             this.FormClosing += (_, _) => ClosingStarted = true;
+            this.KeyDown += async (_, e) =>
+            {
+                if (e.KeyCode == Keys.F5) { e.Handled = true; await ReloadAsync(); }
+                else if (e.Control && e.KeyCode == Keys.F) { e.Handled = true; txtSearch.Focus(); txtSearch.SelectAll(); }
+                else if (e.KeyCode == Keys.Delete)
+                {
+                    if (lvApps.Focused && lvApps.SelectedItems.Count > 0) { e.Handled = true; await DeleteSelectedAppsAsync(); }
+                    else if (lvPorts.Focused && lvPorts.SelectedItems.Count > 0) { e.Handled = true; await RemoveBlockedPortAsync(); }
+                    else if (lvIps.Focused && lvIps.SelectedItems.Count > 0) { e.Handled = true; await DeleteSelectedIpsAsync(); }
+                    else if (lvDomains.Focused && lvDomains.SelectedIndices.Count > 0) { e.Handled = true; await RemoveSelectedDomainsAsync(); }
+                }
+            };
 
             Controls.Add(new Label { Text = Utils.T("Filter:", "Tìm:"), Location = new Point(12, 14), AutoSize = true });
-            txtSearch = new TextBox { Location = new Point(54, 10), Width = 340 };
+            txtSearch = new TextBox { Location = new Point(54, 10), Width = 248 };
             Utils.SetPlaceholder(txtSearch, Utils.T("Filter by app, port, IP, container, ipv4/ipv6...", "Lọc theo tên app, cổng, IP, container, ipv4/ipv6..."));
             txtSearch.TextChanged += (_, _) => RenderAll();
-            lblStatus = new Label { Location = new Point(406, 14), Size = new Size(662, 18), Anchor = AnchorStyles.Top | AnchorStyles.Left | AnchorStyles.Right, AutoEllipsis = true };
+            var btnClearSearch = new Button { Text = "×", Location = new Point(306, 9), Size = new Size(28, 24) };
+            btnClearSearch.Click += (_, _) => { txtSearch.Clear(); txtSearch.Focus(); };
+            Controls.Add(btnClearSearch);
+
+            Controls.Add(new Label { Text = Utils.T("Direction:", "Chiều:"), Location = new Point(344, 14), AutoSize = true });
+            cmbDirFilter = new ComboBox { Location = new Point(400, 10), Width = 178, DropDownStyle = ComboBoxStyle.DropDownList };
+            cmbDirFilter.Items.AddRange(new object[]
+            {
+                Utils.T("All (IN && OUT)", "Tất cả (Vào && Ra)"),
+                Utils.T("⬇ Inbound Only (IN)", "⬇ Chỉ Chiều Vào (IN)"),
+                Utils.T("⬆ Outbound Only (OUT)", "⬆ Chỉ Chiều Ra (OUT)")
+            });
+            cmbDirFilter.SelectedIndex = 0;
+            cmbDirFilter.SelectedIndexChanged += (_, _) => RenderAll();
+
+            lblStatus = new Label { Location = new Point(588, 14), Size = new Size(480, 18), Anchor = AnchorStyles.Top | AnchorStyles.Left | AnchorStyles.Right, AutoEllipsis = true };
 
             tabs = new TabControl { Location = new Point(12, 40), Size = new Size(1056, 502), Anchor = AnchorStyles.Top | AnchorStyles.Bottom | AnchorStyles.Left | AnchorStyles.Right };
 
             // Tab 1: Applications & Services
             tpApps = new TabPage(Utils.T("Applications & Services", "Ứng dụng & Dịch vụ"));
             lvApps = MakeLv();
-            lvApps.Columns.Add(Utils.T("Target (App / Service)", "Ứng dụng / Dịch vụ"), 300);
-            lvApps.Columns.Add(Utils.T("Type", "Loại"), 95);
-            lvApps.Columns.Add(Utils.T("Policy", "Chính sách"), 165);
-            lvApps.Columns.Add(Utils.T("Ports / Rules", "Cổng / Quy tắc"), 240);
-            lvApps.Columns.Add(Utils.T("Comment", "Ghi chú"), 220);
+            lvApps.Columns.Add(Utils.T("Target (App / Service)", "Ứng dụng / Dịch vụ"), 255);
+            lvApps.Columns.Add(Utils.T("Type", "Loại"), 85);
+            lvApps.Columns.Add(Utils.T("Policy", "Chính sách"), 145);
+            lvApps.Columns.Add(Utils.T("⬇ Inbound (IN)", "⬇ Chiều Vào (IN)"), 195);
+            lvApps.Columns.Add(Utils.T("⬆ Outbound (OUT)", "⬆ Chiều Ra (OUT)"), 195);
+            lvApps.Columns.Add(Utils.T("Comment", "Ghi chú"), 165);
             lvApps.DoubleClick += AsyncAct(EditSelectedAppAsync);
+            var ctxApps = new ContextMenuStrip();
+            ctxApps.Items.Add(Utils.T("Edit Rule...", "Sửa quy tắc..."), AppIcons.EditBitmap, AsyncAct(EditSelectedAppAsync));
+            ctxApps.Items.Add(new ToolStripSeparator());
+            ctxApps.Items.Add(Utils.T("⬇ Allow Inbound (IN)", "⬇ Mở Chiều Vào (IN)"), AppIcons.AddBitmap, AsyncAct(() => SetSelectedAppDirectionRuleAsync("In", "Allow")));
+            ctxApps.Items.Add(Utils.T("⬇ Block Inbound (IN)", "⬇ Chặn Chiều Vào (IN)"), AppIcons.RemoveBitmap, AsyncAct(() => SetSelectedAppDirectionRuleAsync("In", "Block")));
+            ctxApps.Items.Add(Utils.T("⬆ Allow Outbound (OUT)", "⬆ Mở Chiều Ra (OUT)"), AppIcons.AddBitmap, AsyncAct(() => SetSelectedAppDirectionRuleAsync("Out", "Allow")));
+            ctxApps.Items.Add(Utils.T("⬆ Block Outbound (OUT)", "⬆ Chặn Chiều Ra (OUT)"), AppIcons.RemoveBitmap, AsyncAct(() => SetSelectedAppDirectionRuleAsync("Out", "Block")));
+            ctxApps.Items.Add(Utils.T("Hard Block (IN+OUT)", "Chặn cứng (Vào+Ra)"), AppIcons.RemoveBitmap, AsyncAct(() => SetSelectedAppPolicyAsync("HardBlock")));
+            ctxApps.Items.Add(Utils.T("Enable / Disable", "Bật / Tắt quy tắc"), null, AsyncAct(ToggleSelectedAppAsync));
+            ctxApps.Items.Add(new ToolStripSeparator());
+            ctxApps.Items.Add(Utils.T("Copy Target / Path", "Sao chép Đường dẫn / Tên App"), null, (_, _) => { if (lvApps.SelectedItems.Count == 1) Clipboard.SetText(lvApps.SelectedItems[0].Text); });
+            ctxApps.Items.Add(Utils.T("Delete Selected", "Xóa đã chọn"), AppIcons.RemoveBitmap, AsyncAct(DeleteSelectedAppsAsync));
+            ctxApps.Opening += (_, e) => { if (lvApps.SelectedItems.Count == 0) e.Cancel = true; };
+            lvApps.ContextMenuStrip = ctxApps;
             tpApps.Controls.Add(BuildTab(lvApps, new[]
             {
                 MakeBtn(Utils.T("Add App / Service...", "Thêm App / Dịch vụ..."), AppIcons.AddBitmap, AsyncAct(AddAppAsync)),
                 MakeBtn(Utils.T("Edit...", "Sửa..."), AppIcons.EditBitmap, AsyncAct(EditSelectedAppAsync)),
-                MakeBtn(Utils.T("Hard Block Selected", "Chặn cứng đã chọn"), AppIcons.RemoveBitmap, AsyncAct(() => SetSelectedAppPolicyAsync("HardBlock"))),
-                MakeBtn(Utils.T("Allow Unrestricted", "Mở toàn bộ (Allow)"), AppIcons.AddBitmap, AsyncAct(() => SetSelectedAppPolicyAsync("UnrestrictedTcpUdp"))),
+                MakeBtn(Utils.T("⬇ Allow IN", "⬇ Mở Chiều Vào"), AppIcons.AddBitmap, AsyncAct(() => SetSelectedAppDirectionRuleAsync("In", "Allow"))),
+                MakeBtn(Utils.T("⬇ Block IN", "⬇ Chặn Chiều Vào"), AppIcons.RemoveBitmap, AsyncAct(() => SetSelectedAppDirectionRuleAsync("In", "Block"))),
+                MakeBtn(Utils.T("⬆ Allow OUT", "⬆ Mở Chiều Ra"), AppIcons.AddBitmap, AsyncAct(() => SetSelectedAppDirectionRuleAsync("Out", "Allow"))),
+                MakeBtn(Utils.T("⬆ Block OUT", "⬆ Chặn Chiều Ra"), AppIcons.RemoveBitmap, AsyncAct(() => SetSelectedAppDirectionRuleAsync("Out", "Block"))),
+                MakeBtn(Utils.T("Hard Block (IN+OUT)", "Chặn cứng (Vào+Ra)"), AppIcons.RemoveBitmap, AsyncAct(() => SetSelectedAppPolicyAsync("HardBlock"))),
                 MakeBtn(Utils.T("On / Off", "Bật / Tắt"), null, AsyncAct(ToggleSelectedAppAsync)),
                 MakeBtn(Utils.T("Delete", "Xóa"), AppIcons.RemoveBitmap, AsyncAct(DeleteSelectedAppsAsync))
             }));
@@ -107,28 +164,33 @@ namespace LinuxFWController
             ctxPorts.Items.Add(Utils.T("Toggle Allow / Block", "Đổi Mở / Chặn"), null, AsyncAct(TogglePortRuleActionAsync));
             ctxPorts.Items.Add(Utils.T("Enable / Disable", "Bật / Tắt quy tắc"), null, AsyncAct(TogglePortRuleEnabledAsync));
             ctxPorts.Items.Add(new ToolStripSeparator());
+            ctxPorts.Items.Add(Utils.T("Set Direction: ⬇ Inbound (IN)", "Đặt chiều: ⬇ Chiều Vào (IN)"), null, AsyncAct(() => SetSelectedPortDirectionAsync("In")));
+            ctxPorts.Items.Add(Utils.T("Set Direction: ⬆ Outbound (OUT)", "Đặt chiều: ⬆ Chiều Ra (OUT)"), null, AsyncAct(() => SetSelectedPortDirectionAsync("Out")));
+            ctxPorts.Items.Add(Utils.T("Set Direction: ⇅ Both (IN & OUT)", "Đặt chiều: ⇅ Cả 2 chiều (IN & OUT)"), null, AsyncAct(() => SetSelectedPortDirectionAsync("InOut")));
+            ctxPorts.Items.Add(new ToolStripSeparator());
             ctxPorts.Items.Add(Utils.T("Delete Selected", "Xóa đã chọn"), AppIcons.RemoveBitmap, AsyncAct(RemoveBlockedPortAsync));
             lvPorts.ContextMenuStrip = ctxPorts;
             tpPorts.Controls.Add(BuildTab(lvPorts, new[]
             {
-                MakeBtn(Utils.T("Add / Allow Port...", "Mở / Thêm Cổng..."), AppIcons.AddBitmap, AsyncAct(() => AddGlobalPortRuleAsync("Allow"))),
-                MakeBtn(Utils.T("Block Port...", "Chặn Cổng..."), AppIcons.RemoveBitmap, AsyncAct(AddBlockedPortAsync)),
-                MakeBtn(Utils.T("Edit Rule...", "Sửa quy tắc..."), AppIcons.EditBitmap, AsyncAct(EditSelectedPortRuleAsync)),
-                MakeBtn(Utils.T("Duplicate...", "Nhân bản..."), null, AsyncAct(DuplicateSelectedPortRuleAsync)),
+                MakeBtn(Utils.T("⬇ Allow Port (IN)...", "⬇ Mở Cổng Vào (IN)..."), AppIcons.AddBitmap, AsyncAct(() => AddGlobalPortRuleAsync("Allow", "In"))),
+                MakeBtn(Utils.T("⬇ Block Port (IN)...", "⬇ Chặn Cổng Vào (IN)..."), AppIcons.RemoveBitmap, AsyncAct(() => AddGlobalPortRuleAsync("Block", "In"))),
+                MakeBtn(Utils.T("⬆ Allow Port (OUT)...", "⬆ Mở Cổng Ra (OUT)..."), AppIcons.AddBitmap, AsyncAct(() => AddGlobalPortRuleAsync("Allow", "Out"))),
+                MakeBtn(Utils.T("⬆ Block Port (OUT)...", "⬆ Chặn Cổng Ra (OUT)..."), AppIcons.RemoveBitmap, AsyncAct(() => AddGlobalPortRuleAsync("Block", "Out"))),
+                MakeBtn(Utils.T("Edit...", "Sửa..."), AppIcons.EditBitmap, AsyncAct(EditSelectedPortRuleAsync)),
                 MakeBtn(Utils.T("Toggle Allow/Block", "Đổi Mở/Chặn"), null, AsyncAct(TogglePortRuleActionAsync)),
                 MakeBtn(Utils.T("On / Off", "Bật / Tắt"), null, AsyncAct(TogglePortRuleEnabledAsync)),
                 MakeBtn(Utils.T("Delete Selected", "Xóa đã chọn"), AppIcons.RemoveBitmap, AsyncAct(RemoveBlockedPortAsync)),
-                MakeBtn(Utils.T("Import UFW / firewalld", "Nhập từ UFW / firewalld"), AppIcons.RefreshBitmap, AsyncAct(ImportNativeAsync)),
-                MakeBtn(Utils.T("Install / Enable UFW-FWD", "Cài / Bật UFW-FWD"), AppIcons.ShieldGreenBitmap, AsyncAct(async () => { await HostCtrl.EnsureOrEnableNativeFirewallFromManagerAsync(this); await ReloadAsync(); }))
+                MakeBtn(Utils.T("Import UFW / FWD", "Nhập từ UFW / FWD"), AppIcons.RefreshBitmap, AsyncAct(ImportNativeAsync))
             }));
 
             // Tab 3: IP / CIDR & LAN Rules
             tpIps = new TabPage(Utils.T("IP / LAN Rules", "IP / Mạng LAN"));
             lvIps = MakeLv(c => c == 0 ? SortColumnKind.IpAddress : SortColumnKind.Text);
-            lvIps.Columns.Add(Utils.T("IP / Subnet", "IP / Dải mạng"), 210);
-            lvIps.Columns.Add(Utils.T("Inbound / Outbound", "Chiều Vào / Chiều Ra"), 230);
-            lvIps.Columns.Add(Utils.T("Proto & Ports", "Giao thức & Cổng"), 200);
-            lvIps.Columns.Add(Utils.T("Note", "Ghi chú"), 320);
+            lvIps.Columns.Add(Utils.T("IP / Subnet", "IP / Dải mạng"), 200);
+            lvIps.Columns.Add(Utils.T("⬇ Inbound (IN)", "⬇ Chiều Vào (IN)"), 145);
+            lvIps.Columns.Add(Utils.T("⬆ Outbound (OUT)", "⬆ Chiều Ra (OUT)"), 145);
+            lvIps.Columns.Add(Utils.T("Proto & Ports", "Giao thức & Cổng"), 175);
+            lvIps.Columns.Add(Utils.T("Note", "Ghi chú"), 290);
             lvIps.DoubleClick += AsyncAct(EditSelectedIpRuleAsync);
             var ctxIps = new ContextMenuStrip();
             ctxIps.Items.Add(Utils.T("Edit Rule...", "Sửa quy tắc..."), AppIcons.EditBitmap, AsyncAct(EditSelectedIpRuleAsync));
@@ -138,19 +200,21 @@ namespace LinuxFWController
             lvIps.ContextMenuStrip = ctxIps;
             tpIps.Controls.Add(BuildTab(lvIps, new[]
             {
-                MakeBtn(Utils.T("Block IP (In && Out)...", "Chặn IP (Chiều Vào && Chiều Ra)..."), AppIcons.RemoveBitmap, AsyncAct(() => AddLanRuleAsync("Block"))),
-                MakeBtn(Utils.T("Allow IP / LAN...", "Cho phép IP / LAN..."), AppIcons.AddBitmap, AsyncAct(() => AddLanRuleAsync("Allow"))),
-                MakeBtn(Utils.T("Edit Rule...", "Sửa quy tắc..."), AppIcons.EditBitmap, AsyncAct(EditSelectedIpRuleAsync)),
+                MakeBtn(Utils.T("⬇ Block IP (IN)...", "⬇ Chặn IP Vào (IN)..."), AppIcons.RemoveBitmap, AsyncAct(() => AddLanRuleAsync("Block", "Default"))),
+                MakeBtn(Utils.T("⬇ Allow IP (IN)...", "⬇ Mở IP Vào (IN)..."), AppIcons.AddBitmap, AsyncAct(() => AddLanRuleAsync("Allow", "Default"))),
+                MakeBtn(Utils.T("⬆ Block IP (OUT)...", "⬆ Chặn IP Ra (OUT)..."), AppIcons.RemoveBitmap, AsyncAct(() => AddLanRuleAsync("Default", "Block"))),
+                MakeBtn(Utils.T("⬆ Allow IP (OUT)...", "⬆ Mở IP Ra (OUT)..."), AppIcons.AddBitmap, AsyncAct(() => AddLanRuleAsync("Default", "Allow"))),
+                MakeBtn(Utils.T("Edit...", "Sửa..."), AppIcons.EditBitmap, AsyncAct(EditSelectedIpRuleAsync)),
                 MakeBtn(Utils.T("On / Off", "Bật / Tắt"), null, AsyncAct(ToggleIpRuleEnabledAsync)),
-                MakeBtn(Utils.T("Country GeoIP...", "Chặn/Mở Quốc gia (GeoIP)..."), AppIcons.InfoBitmap, AsyncAct(AddGeoIpCountryAsync)),
-                MakeBtn(Utils.T("Toggle LAN Auto-Allow", "Bật/Tắt tự mở mạng LAN"), null, AsyncAct(async () => { if (!RequireAgentForFeature("Tự mở mạng LAN", "LAN Auto-Allow")) return; CurrentStatus.Config.AllowLocalSubnet = !CurrentStatus.Config.AllowLocalSubnet; await SaveConfigAsync(); })),
-                MakeBtn(Utils.T("Delete Selected", "Xóa quy tắc chọn"), AppIcons.RemoveBitmap, AsyncAct(DeleteSelectedIpsAsync))
+                MakeBtn(Utils.T("Country GeoIP...", "Quốc gia (GeoIP)..."), AppIcons.InfoBitmap, AsyncAct(AddGeoIpCountryAsync)),
+                MakeBtn(Utils.T("LAN Auto-Allow", "Tự mở LAN"), null, AsyncAct(async () => { if (!RequireAgentForFeature("Tự mở mạng LAN", "LAN Auto-Allow")) return; CurrentStatus.Config.AllowLocalSubnet = !CurrentStatus.Config.AllowLocalSubnet; await SaveConfigAsync(); })),
+                MakeBtn(Utils.T("Delete Selected", "Xóa đã chọn"), AppIcons.RemoveBitmap, AsyncAct(DeleteSelectedIpsAsync))
             }));
 
-            // Tab 4: Domains
-            tpDom = new TabPage(Utils.T("Domains & Blocklists", "Tên miền & Blocklists"));
-            lblDomainStats = new Label { Text = "", Location = new Point(8, 6), Size = new Size(1024, 18), Anchor = AnchorStyles.Top | AnchorStyles.Left | AnchorStyles.Right, AutoEllipsis = true };
-            lvDomains = new ListView { Location = new Point(0, 26), Size = new Size(1048, 396), Anchor = AnchorStyles.Top | AnchorStyles.Bottom | AnchorStyles.Left | AnchorStyles.Right, View = View.Details, FullRowSelect = true, GridLines = true, HideSelection = false, MultiSelect = true, VirtualMode = true };
+            // Tab 4: Domains (Outbound DNS)
+            tpDom = new TabPage(Utils.T("Domains (⬆ Outbound DNS)", "Tên miền (⬆ Chiều Ra DNS)"));
+            lblDomainStats = new Label { Text = "", Dock = DockStyle.Top, Height = 24, Padding = new Padding(8, 5, 8, 2), AutoEllipsis = true };
+            lvDomains = new ListView { Dock = DockStyle.Fill, View = View.Details, FullRowSelect = true, GridLines = true, HideSelection = false, MultiSelect = true, VirtualMode = true };
             Utils.SetDoubleBuffering(lvDomains, true);
             lvDomains.Columns.Add(Utils.T("Domain", "Tên miền"), 390);
             lvDomains.Columns.Add(Utils.T("Redirect IP", "Ánh xạ về IP"), 140);
@@ -171,7 +235,7 @@ namespace LinuxFWController
             lvDomains.ContextMenuStrip = ctxDom;
 
             var domPanel = new Panel { Dock = DockStyle.Fill };
-            var domBar = new FlowLayoutPanel { Dock = DockStyle.Bottom, Height = 42, Padding = new Padding(4), WrapContents = true };
+            var domBar = new FlowLayoutPanel { Dock = DockStyle.Bottom, AutoSize = true, AutoSizeMode = AutoSizeMode.GrowAndShrink, Padding = new Padding(4), WrapContents = true };
             domBar.Controls.AddRange(new Control[]
             {
                 MakeBtn(Utils.T("Block Domain (Out)...", "Chặn tên miền (Chiều Ra)..."), AppIcons.RemoveBitmap, AsyncAct(AddBlockedDomainAsync)),
@@ -179,7 +243,7 @@ namespace LinuxFWController
                 MakeBtn(Utils.T("On/Off Hosts Blocklist", "Bật/Tắt Hosts Blocklist"), null, AsyncAct(ToggleHostsBlocklistAsync)),
                 MakeBtn(Utils.T("Full Editor & URL Feeds...", "Trình soạn thảo & URL..."), AppIcons.EditBitmap, AsyncAct(async () => { HostCtrl.ShowBlocklists(); await ReloadAsync(); }))
             });
-            domPanel.Controls.AddRange(new Control[] { lblDomainStats, lvDomains, domBar });
+            domPanel.Controls.AddRange(new Control[] { lvDomains, lblDomainStats, domBar });
             tpDom.Controls.Add(domPanel);
 
             // Tab 5: Docker Containers
@@ -189,9 +253,9 @@ namespace LinuxFWController
             lvDocker.Columns.Add(Utils.T("Image", "Image"), 145);
             lvDocker.Columns.Add(Utils.T("Bridge / Container IP", "Mạng / IP Container"), 170);
             lvDocker.Columns.Add(Utils.T("Container Status", "Trạng thái Container"), 125);
-            lvDocker.Columns.Add(Utils.T("Host -> Container Port", "Cổng Host -> Container"), 195);
+            lvDocker.Columns.Add(Utils.T("Host -> Container (⬇ IN)", "Cổng Host -> Container (⬇ Vào)"), 205);
             lvDocker.Columns.Add(Utils.T("Proto", "Giao thức"), 95);
-            lvDocker.Columns.Add(Utils.T("Firewall Rule", "Trạng thái Tường lửa"), 190);
+            lvDocker.Columns.Add(Utils.T("Firewall Policy (⬇IN / ⬆OUT)", "Chính sách (⬇Vào / ⬆Ra)"), 200);
             var ctxDoc = new ContextMenuStrip();
             ctxDoc.Items.Add(Utils.T("Allow Host Port (Anywhere)", "Mở Cổng Host (Cho phép tất cả)"), AppIcons.AddBitmap, AsyncAct(() => ApplyDockerPortPolicyAsync("AllowAll")));
             ctxDoc.Items.Add(Utils.T("Allow LAN Only (Block Internet)", "Chỉ cho phép LAN (Chặn Internet)"), null, AsyncAct(() => ApplyDockerPortPolicyAsync("LanOnly")));
@@ -244,7 +308,9 @@ namespace LinuxFWController
                 MakeBtn(Utils.T("Toggle Raw Socket Block", "Bật/Tắt chặn Raw Socket"), null, AsyncAct(async () => { if (!RequireAgentForFeature("Chặn Raw Socket", "Raw Socket Block")) return; CurrentStatus.Config.EnableRawSocketBlock = !CurrentStatus.Config.EnableRawSocketBlock; await SaveConfigAsync(); })),
                 MakeBtn(Utils.T("Set Protected SSH Port...", "Đổi cổng bảo vệ SSH..."), null, AsyncAct(ChangeProtectedSshPortAsync)),
                 MakeBtn(Utils.T("Auto-Ban && Webhook...", "Auto-Ban && Cảnh báo Webhook..."), AppIcons.InfoBitmap, AsyncAct(EditSecurityAutomationAsync)),
-                MakeBtn(Utils.T("Toggle Blocklists", "Bật/Tắt Blocklists"), null, AsyncAct(async () => { CurrentStatus.Config.Blocklists.EnableBlocklists = !CurrentStatus.Config.Blocklists.EnableBlocklists; await SaveBlocklistAndHostsAsync(); }))
+                MakeBtn(Utils.T("Toggle Blocklists", "Bật/Tắt Blocklists"), null, AsyncAct(async () => { CurrentStatus.Config.Blocklists.EnableBlocklists = !CurrentStatus.Config.Blocklists.EnableBlocklists; await SaveBlocklistAndHostsAsync(); })),
+                MakeBtn(Utils.T("Startup Ports Wizard...", "Wizard mở cổng mặc định..."), null, AsyncAct(async () => { if (await HostCtrl.RunStartupWizardAsync(this, CurrentStatus)) await ReloadAsync(); })),
+                MakeBtn(Utils.T("Default Ports Guide...", "Ghi chú cổng mặc định..."), AppIcons.InfoBitmap, (_, _) => ShowDefaultPortsGuide(this, Config, CurrentStatus.Config.ProtectedSshPort))
             }));
 
             tabs.TabPages.AddRange(new[] { tpApps, tpPorts, tpIps, tpDom, tpDocker, tpIf, tpSys });
@@ -258,26 +324,48 @@ namespace LinuxFWController
             pnlLegend.Location = new Point(12, 548);
             pnlLegend.Anchor = AnchorStyles.Bottom | AnchorStyles.Left;
 
-            int by = 582;
-            var btnDiag = new Button { Text = Utils.T("Diagnostics & nftables...", "Giả lập Rule & nftables..."), Location = new Point(12, by), Size = new Size(175, 32), Anchor = AnchorStyles.Bottom | AnchorStyles.Left };
+            var tlpBottom = new TableLayoutPanel
+            {
+                Location = new Point(12, 578),
+                Size = new Size(1056, 38),
+                Anchor = AnchorStyles.Bottom | AnchorStyles.Left | AnchorStyles.Right,
+                ColumnCount = 2,
+                RowCount = 1,
+                BackColor = Color.Transparent
+            };
+            tlpBottom.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 58f));
+            tlpBottom.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 42f));
+            tlpBottom.RowStyles.Add(new RowStyle(SizeType.Percent, 100f));
+
+            var flpBottomLeft = new FlowLayoutPanel { Dock = DockStyle.Fill, WrapContents = false, Margin = new Padding(0), Padding = new Padding(0, 3, 0, 0) };
+            var btnDiag = new Button { Text = Utils.T("Diagnostics & nftables...", "Giả lập Rule & nftables..."), AutoSize = true, MinimumSize = new Size(150, 30), Height = 30, Margin = new Padding(0, 0, 6, 0) };
             btnDiag.Click += (_, _) => { using var d = new DiagnosticsForm(Config, Ssh); d.ShowDialog(this); };
-            var btnSnapSync = new Button { Text = Utils.T("Snapshots & Multi-Sync...", "Snapshots & Đồng bộ..."), Location = new Point(195, by), Size = new Size(175, 32), Anchor = AnchorStyles.Bottom | AnchorStyles.Left };
+            var btnSnapSync = new Button { Text = Utils.T("Snapshots & Multi-Sync...", "Snapshots & Đồng bộ..."), AutoSize = true, MinimumSize = new Size(150, 30), Height = 30, Margin = new Padding(0, 0, 6, 0) };
             btnSnapSync.Click += AsyncAct(async () =>
             {
                 using var d = new SnapshotsAndSyncForm(CurrentStatus.Config, Config, Ssh);
                 d.ShowDialog(this);
                 if (d.RolledBack && !IsClosingOrDisposed) await ReloadAsync();
             });
-            var btnExport = new Button { Text = Utils.T("Export JSON...", "Xuất JSON..."), Location = new Point(660, by), Size = new Size(100, 32), Anchor = AnchorStyles.Bottom | AnchorStyles.Right };
-            btnExport.Click += (_, _) => ExportJson();
-            var btnImport = new Button { Text = Utils.T("Import JSON...", "Nhập JSON..."), Location = new Point(768, by), Size = new Size(100, 32), Anchor = AnchorStyles.Bottom | AnchorStyles.Right };
-            btnImport.Click += AsyncAct(ImportJsonAsync);
-            var btnRefresh = new Button { Text = Utils.T("Refresh", "Làm mới"), Location = new Point(876, by), Size = new Size(92, 32), Anchor = AnchorStyles.Bottom | AnchorStyles.Right };
-            btnRefresh.Click += AsyncAct(ReloadAsync);
-            var btnClose = new Button { Text = Utils.T("Close", "Đóng"), DialogResult = DialogResult.OK, Location = new Point(976, by), Size = new Size(92, 32), Anchor = AnchorStyles.Bottom | AnchorStyles.Right };
-            this.CancelButton = btnClose;
+            var btnDefaultPorts = new Button { Text = Utils.T("Default Ports Note...", "Ghi chú cổng mặc định..."), AutoSize = true, MinimumSize = new Size(150, 30), Height = 30, Margin = new Padding(0), Image = AppIcons.InfoBitmap, TextImageRelation = TextImageRelation.ImageBeforeText };
+            btnDefaultPorts.Click += (_, _) => ShowDefaultPortsGuide(this, Config, CurrentStatus.Config.ProtectedSshPort);
+            flpBottomLeft.Controls.AddRange(new Control[] { btnDiag, btnSnapSync, btnDefaultPorts });
 
-            Controls.AddRange(new Control[] { txtSearch, lblStatus, tabs, pnlLegend, btnDiag, btnSnapSync, btnExport, btnImport, btnRefresh, btnClose });
+            var flpBottomRight = new FlowLayoutPanel { Dock = DockStyle.Fill, FlowDirection = FlowDirection.RightToLeft, WrapContents = false, Margin = new Padding(0), Padding = new Padding(0, 3, 0, 0) };
+            var btnClose = new Button { Text = Utils.T("Close", "Đóng"), DialogResult = DialogResult.OK, Size = new Size(86, 30), Margin = new Padding(0) };
+            this.CancelButton = btnClose;
+            var btnRefresh = new Button { Text = Utils.T("Refresh", "Làm mới"), Size = new Size(88, 30), Margin = new Padding(0, 0, 6, 0) };
+            btnRefresh.Click += AsyncAct(ReloadAsync);
+            var btnImport = new Button { Text = Utils.T("Import JSON...", "Nhập JSON..."), Size = new Size(96, 30), Margin = new Padding(0, 0, 6, 0) };
+            btnImport.Click += AsyncAct(ImportJsonAsync);
+            var btnExport = new Button { Text = Utils.T("Export JSON...", "Xuất JSON..."), Size = new Size(96, 30), Margin = new Padding(0, 0, 6, 0) };
+            btnExport.Click += (_, _) => ExportJson();
+            flpBottomRight.Controls.AddRange(new Control[] { btnClose, btnRefresh, btnImport, btnExport });
+
+            tlpBottom.Controls.Add(flpBottomLeft, 0, 0);
+            tlpBottom.Controls.Add(flpBottomRight, 1, 0);
+
+            Controls.AddRange(new Control[] { txtSearch, lblStatus, tabs, pnlLegend, tlpBottom });
             Utils.ApplyTheme(this, cfg, lvApps, lvPorts, lvIps, lvDomains, lvDocker, lvIfaces, lvKernel);
             _ = ReloadAsync();
         }
@@ -296,7 +384,7 @@ namespace LinuxFWController
         private static Panel BuildTab(ListView lvSys, Button[] btns)
         {
             var p = new Panel { Dock = DockStyle.Fill };
-            var bar = new FlowLayoutPanel { Dock = DockStyle.Bottom, Height = btns.Length > 6 ? 72 : 42, Padding = new Padding(4), WrapContents = true, AutoScroll = false };
+            var bar = new FlowLayoutPanel { Dock = DockStyle.Bottom, AutoSize = true, AutoSizeMode = AutoSizeMode.GrowAndShrink, Padding = new Padding(4), WrapContents = true };
             bar.Controls.AddRange(btns); p.Controls.Add(lvSys); p.Controls.Add(bar); return p;
         }
 
@@ -343,16 +431,88 @@ namespace LinuxFWController
                 if (!Ssh.IsAgentInstalled)
                 {
                     int ruleCount = CurrentStatus.Config.LanRules.Count + CurrentStatus.Config.AppExceptions.Sum(x => x.Rules?.Count ?? 0);
-                    lblStatus.Text = $"{CurrentStatus.OSPrettyName} | No linuxfw (Native: {nativeTag} | {(CurrentStatus.Mode == "Normal" ? "ACTIVE" : "INACTIVE")}) | {ruleCount} Rule(s) — Use UFW/firewalld Managers for dedicated controls";
+                    lblStatus.Text = Utils.T(
+                        $"{CurrentStatus.OSPrettyName} | No linuxfw (Native: {nativeTag} | {(CurrentStatus.Mode == "Normal" ? "ACTIVE" : "INACTIVE")}) | {ruleCount} Rule(s)",
+                        $"{CurrentStatus.OSPrettyName} | Chưa cài linuxfw (Gốc: {nativeTag} | {(CurrentStatus.Mode == "Normal" ? "ĐANG BẬT" : "ĐANG TẮT")}) | {ruleCount} quy tắc");
                 }
                 else
                 {
-                    lblStatus.Text = $"{CurrentStatus.OSPrettyName} | SELinux/AA: {CurrentStatus.SELinuxMode} | Native: {nativeTag} | Mode: {CurrentStatus.Mode} | {CurrentStatus.AppExceptionsCount} App Rules";
+                    lblStatus.Text = Utils.T(
+                        $"{CurrentStatus.OSPrettyName} | SELinux/AA: {CurrentStatus.SELinuxMode} | Native: {nativeTag} | Mode: {CurrentStatus.Mode} | {CurrentStatus.AppExceptionsCount} App Rules",
+                        $"{CurrentStatus.OSPrettyName} | SELinux/AA: {CurrentStatus.SELinuxMode} | Gốc: {nativeTag} | Chế độ: {CurrentStatus.Mode} | {CurrentStatus.AppExceptionsCount} luật App");
                 }
                 RenderAll();
             }
             catch (ObjectDisposedException) { }
             catch (Exception ex) { if (!IsClosingOrDisposed) lblStatus.Text = ex.Message; }
+        }
+
+        private bool MatchesDirFilter(bool affectsIn, bool affectsOut)
+        {
+            return cmbDirFilter.SelectedIndex switch
+            {
+                1 => affectsIn,
+                2 => affectsOut,
+                _ => true
+            };
+        }
+
+        private static string FormatDirBadge(string? dir) => dir switch
+        {
+            "In" => "⬇ IN",
+            "Out" => "⬆ OUT",
+            _ => "⇅ IN+OUT"
+        };
+
+        private static (string InDesc, string OutDesc, bool AffectsIn, bool AffectsOut) DescribeAppDirections(AppException ex)
+        {
+            switch (ex.PolicyKind)
+            {
+                case "HardBlock":
+                    return (Utils.T("Block All", "Chặn toàn bộ"), Utils.T("Block All", "Chặn toàn bộ"), true, true);
+                case "NoRestrictions":
+                case "UnrestrictedTcpUdp":
+                    return (Utils.T("Allow TCP/UDP", "Mở TCP/UDP"), Utils.T("Allow TCP/UDP", "Mở TCP/UDP"), true, true);
+                case "OutboundOnly":
+                    return (Utils.T("Block (Default)", "Chặn (mặc định)"), Utils.T("Allow Outbound", "Mở Chiều Ra"), false, true);
+                case "OnlySpecifiedPorts":
+                {
+                    string inTxt = string.Join(" ", new[] { string.IsNullOrEmpty(ex.InTcpPorts) ? "" : $"TCP:{ex.InTcpPorts}", string.IsNullOrEmpty(ex.InUdpPorts) ? "" : $"UDP:{ex.InUdpPorts}" }.Where(s => s.Length > 0));
+                    string outTxt = string.Join(" ", new[] { string.IsNullOrEmpty(ex.OutTcpPorts) ? "" : $"TCP:{ex.OutTcpPorts}", string.IsNullOrEmpty(ex.OutUdpPorts) ? "" : $"UDP:{ex.OutUdpPorts}" }.Where(s => s.Length > 0));
+                    return (string.IsNullOrEmpty(inTxt) ? "-" : inTxt, string.IsNullOrEmpty(outTxt) ? "-" : outTxt, !string.IsNullOrEmpty(inTxt), !string.IsNullOrEmpty(outTxt));
+                }
+                case "RuleList":
+                {
+                    var rules = ex.Rules ?? new List<GranularRule>();
+                    int inAllow = rules.Count(r => !r.Disabled && (r.Direction == "In" || r.Direction == "InOut") && r.Action == "Allow");
+                    int inBlock = rules.Count(r => !r.Disabled && (r.Direction == "In" || r.Direction == "InOut") && r.Action == "Block");
+                    int outAllow = rules.Count(r => !r.Disabled && (r.Direction == "Out" || r.Direction == "InOut") && r.Action == "Allow");
+                    int outBlock = rules.Count(r => !r.Disabled && (r.Direction == "Out" || r.Direction == "InOut") && r.Action == "Block");
+                    string inTxt = (inAllow + inBlock) == 0 ? "-" : $"Allow:{inAllow} / Block:{inBlock}";
+                    string outTxt = (outAllow + outBlock) == 0 ? "-" : $"Allow:{outAllow} / Block:{outBlock}";
+                    return (inTxt, outTxt, (inAllow + inBlock) > 0, (outAllow + outBlock) > 0);
+                }
+                default:
+                    return ("-", "-", false, false);
+            }
+        }
+
+        private static string FormatAppCommentNote(AppException ex)
+        {
+            string baseComment = ex.Id switch
+            {
+                "sys-sshd" => Utils.T("[Default IN/OUT] Anti-Lockout OpenSSH Daemon (all ports/protocols)", "[Mặc định IN/OUT] Dịch vụ OpenSSH (tránh mất SSH)"),
+                "sys-ssh-service" => Utils.T("[Default IN/OUT] Anti-Lockout OpenSSH Debian/Ubuntu (all ports/protocols)", "[Mặc định IN/OUT] Dịch vụ OpenSSH Debian/Ubuntu (tránh mất SSH)"),
+                "sys-dns-resolved" => Utils.T("[Default OUT] DNS (53), DoT (853), mDNS LAN (5353), LLMNR LAN (5355) — tighten 5353/5355 if unused on server", "[Mặc định OUT] DNS (53), DNS-over-TLS (853), mDNS (5353), LLMNR (5355) — có thể bỏ 5353/5355 trên VPS"),
+                "sys-timesyncd" => Utils.T("[Default OUT] NTP Time Sync (UDP 123)", "[Mặc định OUT] Đồng bộ giờ NTP (UDP 123)"),
+                "sys-chronyd" => Utils.T("[Default IN/OUT] Chrony NTP (UDP 123 IN/OUT — remove IN 123 if client-only)", "[Mặc định IN/OUT] Chrony NTP (UDP 123 vào/ra — bỏ IN 123 nếu chỉ làm client)"),
+                "sys-networkmanager" => Utils.T("[Default IN/OUT] DHCPv4 (67/68) & DHCPv6 (546/547)", "[Mặc định IN/OUT] Cấp IP động DHCPv4 (67/68) & DHCPv6 (546/547)"),
+                "sys-apt-http" => Utils.T("[Default OUT] APT Package Manager HTTP/HTTPS (TCP 80,443)", "[Mặc định OUT] Cập nhật gói APT (TCP 80,443)"),
+                "sys-apt-https" => Utils.T("[Default OUT] APT Package Manager HTTPS (TCP 443)", "[Mặc định OUT] Cập nhật gói APT HTTPS (TCP 443)"),
+                "sys-dnf-python" => Utils.T("[Default OUT] DNF/YUM Package Manager (TCP 80,443)", "[Mặc định OUT] Cập nhật gói DNF/YUM (TCP 80,443)"),
+                _ => ex.Comment ?? ""
+            };
+            return string.IsNullOrEmpty(ex.ExpectedSha256) ? baseComment : $"[SHA256] {baseComment}".Trim();
         }
 
         private void RenderAll()
@@ -367,13 +527,13 @@ namespace LinuxFWController
             lvApps.BeginUpdate(); lvApps.Items.Clear();
             foreach (var ex in cfg.AppExceptions)
             {
-                if (q.Length > 0 && ex.Target.IndexOf(q, StringComparison.OrdinalIgnoreCase) < 0 && (ex.Comment ?? "").IndexOf(q, StringComparison.OrdinalIgnoreCase) < 0) continue;
-                string ports = ex.PolicyKind == "RuleList" ? $"{ex.Rules?.Count ?? 0} granular rule(s)"
-                    : (ex.PolicyKind == "OnlySpecifiedPorts" ? $"Out[{ex.OutTcpPorts}/{ex.OutUdpPorts}] In[{ex.InTcpPorts}/{ex.InUdpPorts}]" : "*");
-                string commentTxt = string.IsNullOrEmpty(ex.ExpectedSha256) ? (ex.Comment ?? "") : $"[SHA256] {ex.Comment}".Trim();
-                var li = new ListViewItem(new[] { ex.Target, ex.SubjectKind, ex.PolicyKind, ports, commentTxt }) { Tag = ex };
+                var (inDesc, outDesc, hasIn, hasOut) = DescribeAppDirections(ex);
+                if (!MatchesDirFilter(hasIn, hasOut)) continue;
+                string commentTxt = FormatAppCommentNote(ex);
+                if (q.Length > 0 && ex.Target.IndexOf(q, StringComparison.OrdinalIgnoreCase) < 0 && commentTxt.IndexOf(q, StringComparison.OrdinalIgnoreCase) < 0 && inDesc.IndexOf(q, StringComparison.OrdinalIgnoreCase) < 0 && outDesc.IndexOf(q, StringComparison.OrdinalIgnoreCase) < 0) continue;
+                var li = new ListViewItem(new[] { ex.Target, ex.SubjectKind, ex.PolicyKind, inDesc, outDesc, commentTxt }) { Tag = ex };
                 if (ex.Disabled) li.BackColor = grayBg;
-                else if (ex.PolicyKind == "HardBlock" || (ex.PolicyKind == "RuleList" && ex.Rules != null && ex.Rules.All(r => r.Action == "Block"))) li.BackColor = redBg;
+                else if (ex.PolicyKind == "HardBlock" || (ex.PolicyKind == "RuleList" && ex.Rules != null && ex.Rules.Count > 0 && ex.Rules.All(r => r.Action == "Block"))) li.BackColor = redBg;
                 lvApps.Items.Add(li);
             }
             lvApps.EndUpdate();
@@ -387,7 +547,7 @@ namespace LinuxFWController
                 bool active = cfg.Blocklists.EnableBlocklists && cfg.Blocklists.EnablePortBlocklist;
                 string statusTxt = active ? Utils.T("Blocked (Kernel Blocklist)", "Đang chặn (Blocklist kernel)") : "Disabled";
                 if (q.Length > 0 && p.IndexOf(q, StringComparison.OrdinalIgnoreCase) < 0 && statusTxt.IndexOf(q, StringComparison.OrdinalIgnoreCase) < 0) continue;
-                var li = new ListViewItem(new[] { p, Utils.T("Global (All Apps)", "Toàn hệ thống"), "InOut / tcp+udp (IPv4+IPv6)", "*", statusTxt }) { Tag = ("BLOCK_PORT", p) };
+                var li = new ListViewItem(new[] { p, Utils.T("Global (All Apps)", "Toàn hệ thống"), "⇅ IN+OUT / tcp+udp (IPv4+IPv6)", "*", statusTxt }) { Tag = ("BLOCK_PORT", p) };
                 li.BackColor = active ? redBg : grayBg;
                 lvPorts.Items.Add(li);
             }
@@ -396,6 +556,9 @@ namespace LinuxFWController
                 if (ex.PolicyKind != "RuleList" || ex.Rules == null) continue;
                 foreach (var gr in ex.Rules)
                 {
+                    bool rIn = !string.Equals(gr.Direction, "Out", StringComparison.OrdinalIgnoreCase);
+                    bool rOut = !string.Equals(gr.Direction, "In", StringComparison.OrdinalIgnoreCase);
+                    if (!MatchesDirFilter(rIn, rOut)) continue;
                     string portTxt = (!string.IsNullOrEmpty(gr.LocalPorts) && !string.IsNullOrEmpty(gr.RemotePorts))
                         ? $"L:{gr.LocalPorts} R:{gr.RemotePorts}"
                         : (!string.IsNullOrEmpty(gr.LocalPorts) ? gr.LocalPorts! : (gr.RemotePorts ?? ""));
@@ -405,7 +568,7 @@ namespace LinuxFWController
                         ? (string.IsNullOrEmpty(nativeTag) ? Utils.T("Global (All Apps)", "Toàn hệ thống") : $"{Utils.T("Global", "Toàn hệ thống")} [{nativeTag.ToUpperInvariant()}]")
                         : $"{ex.SubjectKind}: {ex.Target}";
                     string ipFamily = Utils.DescribeRuleIpFamily(gr.RemoteAddresses, ex.SubjectKind);
-                    string dirProto = $"{gr.Direction} / {(string.Equals(gr.Protocol, "tcpudp", StringComparison.OrdinalIgnoreCase) ? "tcp+udp" : gr.Protocol)} ({ipFamily})";
+                    string dirProto = $"{FormatDirBadge(gr.Direction)} / {(string.Equals(gr.Protocol, "tcpudp", StringComparison.OrdinalIgnoreCase) ? "tcp+udp" : gr.Protocol)} ({ipFamily})";
                     string remoteCol = string.IsNullOrEmpty(gr.RemoteAddresses) ? "*" : gr.RemoteAddresses!;
                     if (!string.IsNullOrEmpty(gr.InterfaceName)) remoteCol = $"{remoteCol} [{gr.InterfaceName}]";
                     bool isDis = ex.Disabled || gr.Disabled;
@@ -430,16 +593,19 @@ namespace LinuxFWController
 
             int ipTop = CaptureTopIndex(lvIps);
             lvIps.BeginUpdate(); lvIps.Items.Clear();
-            if (cfg.AllowLocalSubnet)
-                lvIps.Items.Add(new ListViewItem(new[] { "LocalSubnet (LAN)", "Allow In & Out", "any", "Global LAN Auto-Allow" }));
+            if (cfg.AllowLocalSubnet && MatchesDirFilter(true, true))
+                lvIps.Items.Add(new ListViewItem(new[] { "LocalSubnet (LAN)", "Allow", "Allow", "any", "Global LAN Auto-Allow" }));
             foreach (var lr in cfg.LanRules)
             {
-                string dirCol = $"In:{lr.InboundAction} | Out:{lr.OutboundAction}";
-                string protoCol = $"{lr.Protocol} ({lr.InboundPorts}/{lr.OutboundPorts})";
+                bool aIn = !string.Equals(lr.InboundAction, "Default", StringComparison.OrdinalIgnoreCase);
+                bool aOut = !string.Equals(lr.OutboundAction, "Default", StringComparison.OrdinalIgnoreCase);
+                if (!MatchesDirFilter(aIn || !aOut, aOut || !aIn)) continue;
+                string inCol = string.IsNullOrEmpty(lr.InboundPorts) ? lr.InboundAction : $"{lr.InboundAction} :{lr.InboundPorts}";
+                string outCol = string.IsNullOrEmpty(lr.OutboundPorts) ? lr.OutboundAction : $"{lr.OutboundAction} :{lr.OutboundPorts}";
                 string noteCol = lr.Enabled ? (lr.Note ?? "") : $"Disabled {lr.Note}".Trim();
-                if (q.Length > 0 && lr.Address.IndexOf(q, StringComparison.OrdinalIgnoreCase) < 0 && dirCol.IndexOf(q, StringComparison.OrdinalIgnoreCase) < 0 && protoCol.IndexOf(q, StringComparison.OrdinalIgnoreCase) < 0 && noteCol.IndexOf(q, StringComparison.OrdinalIgnoreCase) < 0)
+                if (q.Length > 0 && lr.Address.IndexOf(q, StringComparison.OrdinalIgnoreCase) < 0 && inCol.IndexOf(q, StringComparison.OrdinalIgnoreCase) < 0 && outCol.IndexOf(q, StringComparison.OrdinalIgnoreCase) < 0 && noteCol.IndexOf(q, StringComparison.OrdinalIgnoreCase) < 0)
                     continue;
-                var li = new ListViewItem(new[] { lr.Address, dirCol, protoCol, noteCol }) { Tag = lr };
+                var li = new ListViewItem(new[] { lr.Address, inCol, outCol, lr.Protocol, noteCol }) { Tag = lr };
                 if (!lr.Enabled) li.BackColor = grayBg;
                 else if (lr.InboundAction == "Block" || lr.OutboundAction == "Block") li.BackColor = redBg;
                 lvIps.Items.Add(li);
@@ -450,12 +616,17 @@ namespace LinuxFWController
                 foreach (var gr in ex.Rules)
                 {
                     if (string.IsNullOrEmpty(gr.RemoteAddresses)) continue;
+                    bool rIn = !string.Equals(gr.Direction, "Out", StringComparison.OrdinalIgnoreCase);
+                    bool rOut = !string.Equals(gr.Direction, "In", StringComparison.OrdinalIgnoreCase);
+                    if (!MatchesDirFilter(rIn, rOut)) continue;
                     string pt = !string.IsNullOrEmpty(gr.LocalPorts) ? gr.LocalPorts! : (!string.IsNullOrEmpty(gr.RemotePorts) ? gr.RemotePorts! : "*");
                     bool isDis = ex.Disabled || gr.Disabled;
                     string noteCol = $"{(isDis ? "Disabled " : "")}{(ex.SubjectKind == "Global" ? "Global" : ex.Target)} {gr.Name}".Trim();
+                    string inCol = rIn ? $"{gr.Action} :{pt}" : "-";
+                    string outCol = rOut ? $"{gr.Action} :{pt}" : "-";
                     if (q.Length > 0 && gr.RemoteAddresses!.IndexOf(q, StringComparison.OrdinalIgnoreCase) < 0 && noteCol.IndexOf(q, StringComparison.OrdinalIgnoreCase) < 0 && pt.IndexOf(q, StringComparison.OrdinalIgnoreCase) < 0)
                         continue;
-                    var li = new ListViewItem(new[] { gr.RemoteAddresses!, $"{gr.Action} ({gr.Direction})", $"{gr.Protocol} ({pt})", noteCol }) { Tag = ("APP_GR_IP", ex.Id, gr.Id) };
+                    var li = new ListViewItem(new[] { gr.RemoteAddresses!, inCol, outCol, gr.Protocol, noteCol }) { Tag = ("APP_GR_IP", ex.Id, gr.Id) };
                     if (isDis) li.BackColor = grayBg;
                     else if (string.Equals(gr.Action, "Block", StringComparison.OrdinalIgnoreCase)) li.BackColor = redBg;
                     lvIps.Items.Add(li);
@@ -488,6 +659,23 @@ namespace LinuxFWController
             lvKernel.Items.Add(new ListViewItem(new[] { "Port Scan Protection", cfg.EnablePortScanProtect ? "Enabled (Blocking)" : "Disabled", Utils.T("Drop NULL/SYN-FIN/invalid scan packets", "Chặn gói dò quét cổng ở kernel nftables") }) { BackColor = cfg.EnablePortScanProtect ? redBg : grayBg });
             lvKernel.Items.Add(new ListViewItem(new[] { "Raw Socket / Non-TCP-UDP Block", cfg.EnableRawSocketBlock ? "Enabled (Blocking)" : "Disabled", Utils.T("Drop raw IP packets outside TCP/UDP/ICMP", "Chặn gói tầng raw ngoài TCP/UDP/ICMP") }) { BackColor = cfg.EnableRawSocketBlock ? redBg : grayBg });
             lvKernel.Items.Add(new ListViewItem(new[] { "Executable SHA-256 Hash Guard", cfg.EnableExeHashGuard ? "Enabled" : "Disabled", Utils.T("Verify binary integrity against rule", "Chặn nếu file binary bị thay đổi") }));
+            lvKernel.Items.Add(new ListViewItem(new[] { "AllowLocalSubnet (LAN)", cfg.AllowLocalSubnet ? Utils.T("Enabled (IN & OUT Allowed)", "Đang bật (Mở LAN Vào & Ra)") : Utils.T("Disabled (TinyWall Default: LAN Blocked)", "Đang tắt (Mặc định TinyWall: Chặn LAN)"), Utils.T("Control whether private LAN subnets are allowed by default (RFC1918/ULA/Link-Local)", "Bật/tắt quyền mở mạng LAN nội bộ mặc định cả Chiều Vào & Chiều Ra") }) { BackColor = cfg.AllowLocalSubnet ? Color.Empty : redBg });
+            var activeSys = new List<string>();
+            if (cfg.AppExceptions.Any(e => !e.Disabled && (e.Id == "sys-sshd" || e.Id == "sys-ssh-service"))) activeSys.Add("SSH");
+            var dnsEx = cfg.AppExceptions.FirstOrDefault(e => !e.Disabled && e.Id == "sys-dns-resolved");
+            if (dnsEx != null)
+            {
+                bool hasMdns = (dnsEx.OutUdpPorts ?? "").Contains("5353") || (dnsEx.OutUdpPorts ?? "").Contains("5355");
+                activeSys.Add(hasMdns ? "DNS(53/853+mDNS)" : "DNS(53/853)");
+            }
+            if (cfg.AppExceptions.Any(e => !e.Disabled && (e.Id == "sys-timesyncd" || e.Id == "sys-chronyd"))) activeSys.Add("NTP(123)");
+            if (cfg.AppExceptions.Any(e => !e.Disabled && e.Id == "sys-networkmanager")) activeSys.Add("DHCP(67/68)");
+            if (cfg.AppExceptions.Any(e => !e.Disabled && (e.Id == "sys-apt-http" || e.Id == "sys-apt-https" || e.Id == "sys-dnf-python"))) activeSys.Add("APT/DNF(80/443)");
+            string sysSummary = activeSys.Count == 0
+                ? Utils.T("Protected SSH Port only (Strict)", "Chỉ giữ Cổng SSH bảo vệ (Siêu chặt)")
+                : string.Join(" | ", activeSys);
+            lvKernel.Items.Add(new ListViewItem(new[] { Utils.T("Startup System Services (sys-*)", "Dịch vụ hệ thống đang mở (sys-*)"), sysSummary, Utils.T("Optional services are OFF until enabled in 'Startup Ports Wizard...' or Apps tab", "Các dịch vụ tùy chọn mặc định TẮT cho tới khi bật trong 'Wizard mở cổng mặc định...'") }));
+            lvKernel.Items.Add(new ListViewItem(new[] { Utils.T("Default Hard-Blocked Ports (Blocklist)", "Cổng chặn cứng mặc định (Blocklist)"), string.IsNullOrWhiteSpace(cfg.Blocklists.CustomBlockedPorts) ? "-" : cfg.Blocklists.CustomBlockedPorts!, Utils.T("Blocked in kernel prerouting/input/output (TCP+UDP, IN & OUT)", "Chặn cứng cả 2 chiều Vào & Ra ở tầng kernel nftables") }) { BackColor = (cfg.Blocklists.EnableBlocklists && cfg.Blocklists.EnablePortBlocklist) ? redBg : grayBg });
             lvKernel.Items.Add(new ListViewItem(new[] { "Blocklists Master Switch", cfg.Blocklists.EnableBlocklists ? $"Enabled (Ports:{cfg.Blocklists.EnablePortBlocklist}, Hosts:{cfg.Blocklists.EnableHostsBlocklist})" : "Disabled", Utils.T("Global blocklists for Ports, IPs and /etc/hosts", "Công tắc tổng chặn cổng, IP và tên miền") }) { BackColor = cfg.Blocklists.EnableBlocklists ? Color.Empty : grayBg });
             lvKernel.Items.Add(new ListViewItem(new[] { "Auto-Ban Brute-Force", cfg.AutoBan.Enabled ? $"Enabled ({cfg.AutoBan.Threshold} hits/{cfg.AutoBan.WindowSec}s -> {cfg.AutoBan.DurationMins}m)" : "Disabled", Utils.T("Automatically temporary-ban IPs spamming blocked ports", "Tự động cấm IP tấn công dò cổng lặp lại") }) { BackColor = cfg.AutoBan.Enabled ? Color.Empty : grayBg });
             lvKernel.Items.Add(new ListViewItem(new[] { "Security Webhook Alerts", cfg.Webhook.Enabled ? $"Enabled ({(string.IsNullOrEmpty(cfg.Webhook.Url) ? "No URL" : "Configured")})" : "Disabled", Utils.T("Push real-time alerts to Telegram / Discord / Slack", "Đẩy cảnh báo bảo mật về Telegram / Discord / Slack") }) { BackColor = cfg.Webhook.Enabled ? Color.Empty : grayBg });
@@ -900,9 +1088,18 @@ namespace LinuxFWController
         private async Task SaveConfigAsync()
         {
             if (IsClosingOrDisposed) return;
-            if (Config.AutoBackupOnChange) PortableBackupHelper.AutoRotateBackup();
-            await Ssh.PushServerConfigAsync(CurrentStatus.Config);
-            if (!IsClosingOrDisposed) await ReloadAsync();
+            UseWaitCursor = true;
+            lblStatus.Text = Utils.T("Applying firewall rules via SSH...", "Đang lưu và áp dụng quy tắc lên Linux...");
+            try
+            {
+                if (Config.AutoBackupOnChange) PortableBackupHelper.AutoRotateBackup();
+                await Ssh.PushServerConfigAsync(CurrentStatus.Config);
+                if (!IsClosingOrDisposed) await ReloadAsync();
+            }
+            finally
+            {
+                if (!IsClosingOrDisposed) UseWaitCursor = false;
+            }
         }
 
         private async Task AddAppAsync()
@@ -958,6 +1155,24 @@ namespace LinuxFWController
             string? val = PromptSimple(Utils.T("Protected SSH Port", "Cổng bảo vệ SSH"), Utils.T("Enter SSH port (1-65535):", "Nhập số cổng SSH (1-65535):"), CurrentStatus.Config.ProtectedSshPort.ToString());
             if (!int.TryParse(val?.Trim(), out int p) || p < 1 || p > 65535) return;
             CurrentStatus.Config.ProtectedSshPort = p;
+            await SaveConfigAsync();
+        }
+
+        private async Task SetSelectedAppDirectionRuleAsync(string direction, string action)
+        {
+            if (!RequireAgentForFeature("Chính sách theo Ứng dụng", "Per-App Policy")) return;
+            if (lvApps.SelectedItems.Count == 0) return;
+            foreach (ListViewItem li in lvApps.SelectedItems)
+            {
+                if (li.Tag is AppException ex)
+                {
+                    ex.Disabled = false;
+                    ex.PolicyKind = "RuleList";
+                    ex.Rules ??= new List<GranularRule>();
+                    ex.Rules.RemoveAll(r => string.Equals(r.Direction, direction, StringComparison.OrdinalIgnoreCase) && string.IsNullOrEmpty(r.RemoteAddresses) && string.IsNullOrEmpty(r.LocalPorts) && string.IsNullOrEmpty(r.RemotePorts));
+                    ex.Rules.Insert(0, new GranularRule { Action = action, Direction = direction, Protocol = "tcpudp", Name = $"{action} {direction}" });
+                }
+            }
             await SaveConfigAsync();
         }
 
@@ -1030,19 +1245,20 @@ namespace LinuxFWController
             return null;
         }
 
-        private async Task AddGlobalPortRuleAsync(string action)
+        private async Task AddGlobalPortRuleAsync(string action, string direction = "In")
         {
             var seed = new PortRuleEditModel
             {
                 Action = action,
                 SubjectKind = "Global",
                 Target = "*",
-                Direction = "In",
+                Direction = direction,
                 Protocol = "tcp",
-                LocalPorts = "8080",
+                LocalPorts = direction == "Out" ? "" : "8080",
+                RemotePorts = direction == "Out" ? "443" : "",
                 RemoteAddresses = "*",
                 NativeBackend = PortRuleHelper.ResolveDefaultNativeBackend(CurrentStatus),
-                Name = $"Manual {action} Port"
+                Name = $"Manual {action} ({direction})"
             };
             using var dlg = new PortRuleEditorForm(seed, Interfaces, Config, isDuplicate: false, hostStatus: CurrentStatus);
             if (dlg.ShowDialog(this) != DialogResult.OK) return;
@@ -1098,6 +1314,29 @@ namespace LinuxFWController
                 {
                     var gr = CurrentStatus.Config.AppExceptions.FirstOrDefault(x => x.Id == tag.Item2)?.Rules?.FirstOrDefault(r => r.Id == tag.Item3);
                     if (gr != null) { gr.Disabled = !gr.Disabled; changed = true; }
+                }
+            }
+            if (changed) await SaveConfigAsync();
+        }
+
+        private async Task SetSelectedPortDirectionAsync(string newDir)
+        {
+            if (lvPorts.SelectedItems.Count == 0) return;
+            bool changed = false;
+            foreach (ListViewItem li in lvPorts.SelectedItems)
+            {
+                if (li.Tag is ValueTuple<string, string, string> tag && tag.Item1 == "APP_GR")
+                {
+                    var gr = CurrentStatus.Config.AppExceptions.FirstOrDefault(x => x.Id == tag.Item2)?.Rules?.FirstOrDefault(r => r.Id == tag.Item3);
+                    if (gr == null) continue;
+                    string port = !string.IsNullOrEmpty(gr.LocalPorts) ? gr.LocalPorts! : (gr.RemotePorts ?? "");
+                    gr.Direction = newDir;
+                    if (!string.IsNullOrEmpty(port))
+                    {
+                        gr.LocalPorts = (newDir == "In" || newDir == "InOut") ? port : null;
+                        gr.RemotePorts = (newDir == "Out" || newDir == "InOut") ? port : null;
+                    }
+                    changed = true;
                 }
             }
             if (changed) await SaveConfigAsync();
@@ -1192,16 +1431,16 @@ namespace LinuxFWController
             await SaveConfigAsync();
         }
 
-        private async Task AddLanRuleAsync(string action)
+        private async Task AddLanRuleAsync(string inAction, string outAction)
         {
             var seed = new LanIpRule
             {
                 Enabled = true,
                 Protocol = "any",
-                InboundAction = action,
-                OutboundAction = action,
+                InboundAction = inAction,
+                OutboundAction = outAction,
                 NativeBackend = PortRuleHelper.ResolveDefaultNativeBackend(CurrentStatus),
-                Note = $"Manual {action}"
+                Note = $"Manual In:{inAction}/Out:{outAction}"
             };
             using var dlg = new LanRuleEditorForm(seed, Config, CurrentStatus);
             if (dlg.ShowDialog(this) != DialogResult.OK) return;
@@ -1339,15 +1578,102 @@ namespace LinuxFWController
             await SaveConfigAsync();
         }
 
-        private static string? PromptSimple(string title, string prompt, string def)
+        internal static void ShowDefaultPortsGuide(IWin32Window? owner, AppConfig cfg, int sshPort = 22)
         {
-            using var f = new Form { Text = title, FormBorderStyle = FormBorderStyle.FixedDialog, MaximizeBox = false, MinimizeBox = false, StartPosition = FormStartPosition.CenterParent, ClientSize = new Size(420, 130) };
-            var lbl = new Label { Text = prompt, Location = new Point(12, 12), AutoSize = true };
+            if (sshPort <= 0 || sshPort > 65535) sshPort = 22;
+            string note = Utils.IsVietnameseUi
+                ? $@"GHI CHÚ CÁC CỔNG MẶC ĐỊNH KHI BẬT LINUXFW (CHẾ ĐỘ NORMAL)
+====================================================================
+
+1. CHẾ ĐỘ MẶC ĐỊNH CHẶN TOÀN BỘ KIỂU TINYWALL (STRICT DEFAULT-DENY):
+  • SSH Bảo vệ (Anti-Lockout): TCP {sshPort} (Chiều Vào dport {sshPort} & Chiều Ra sport {sshPort})
+  • sshd.service / ssh.service: Mở sẵn để giữ kết nối OpenSSH
+  • Mạng LAN nội bộ (AllowLocalSubnet): TẮT mặc định — Chặn toàn bộ LAN Vào & Ra cho tới khi bạn tự bật hoặc mở trong Wizard.
+  • Các dịch vụ hệ thống tùy chọn (DNS 53/853, mDNS/LLMNR 5353/5355, NTP 123, DHCP 67/68/546/547, apt/dnf 80/443):
+      - TẮT mặc định cho tới khi bạn tích chọn trong 'Wizard mở cổng mặc định...' khi cài hoặc bật LinuxFW.
+      - Lưu ý bảo mật: Cổng UDP 5353 (mDNS) & UDP 5355 (LLMNR) được tách riêng khỏi DNS chuẩn (53/853) để tránh rủi ro LAN trên VPS.
+
+2. NGOẠI LỆ KẾT NỐI NỀN TẢNG:
+  • Loopback (lo): Mở toàn bộ 127.0.0.1 / ::1
+  • Trạng thái kết nối hợp lệ (ct state established,related): Luôn cho gói trả lời đi qua
+  • ICMP Ping (IcmpPingMode = AllowAll): Cho phép Ping cho tới khi đổi sang BlockInternet/BlockAll
+  • Docker Container Chiều Ra (DockerDefaultOutbound = AllowAll): Chỉnh được ngay trong Wizard hoặc tab Docker
+
+3. CÁC CỔNG MẶC ĐỊNH BỊ CHẶN CỨNG (BLOCKLIST CẢ 2 CHIỀU Vào & Ra - TCP/UDP):
+  • 23 (Telnet), 135, 137, 138, 139, 445 (RPC / NetBIOS / SMB), 1900 (SSDP), 4444, 31337
+
+4. TÓM TẮT CHIỀU VÀO / CHIỀU RA KHI MỞ CHẾ ĐỘ NORMAL:
+  • Chiều Vào (IN) từ Internet: CHẶN MẶC ĐỊNH (chỉ mở cổng SSH {sshPort} và các rule bạn thêm)
+  • Chiều Ra (OUT) ra Internet: CHẶN MẶC ĐỊNH (chỉ mở các dịch vụ hệ thống ở mục 1 hoặc App bạn cho phép)
+  • Nếu muốn App tự do gọi ra Internet: dùng chế độ 'Mở chiều ra & chặn chiều vào (AllowOutgoing)'."
+                : $@"DEFAULT OPEN & BLOCKED PORTS WHEN ENABLING LINUXFW (NORMAL MODE)
+====================================================================
+
+1. STRICT DEFAULT-DENY DEFAULTS (TINYWALL STYLE):
+  • Protected SSH Port (Anti-Lockout): TCP {sshPort} (Inbound dport {sshPort} & Outbound reply sport {sshPort})
+  • sshd.service / ssh.service: Pre-enabled for OpenSSH access
+  • Local Network / LAN (AllowLocalSubnet): OFF by default — LAN IN & OUT blocked until explicitly enabled in the Startup Wizard or IP tab.
+  • Optional OS Services (DNS 53/853, mDNS/LLMNR 5353/5355, NTP 123, DHCP 67/68/546/547, apt/dnf 80/443):
+      - OFF by default until checked in the 'Startup Ports Wizard...' when installing or enabling LinuxFW.
+      - Note: UDP 5353 (mDNS) & UDP 5355 (LLMNR) are kept separate from standard DNS (53/853) for safer VPS hardening.
+
+2. CORE NETWORK EXCEPTIONS:
+  • Loopback (lo): Always allowed (127.0.0.1 / ::1)
+  • Established / Related traffic: Return packets allowed
+  • ICMP Ping (IcmpPingMode = AllowAll): Permitted until changed to BlockInternet / BlockAll
+  • Docker Container Outbound (DockerDefaultOutbound = AllowAll): Configurable in Startup Wizard or Docker tab
+
+3. DEFAULT HARD-BLOCKED PORTS (BLOCKLIST BOTH IN & OUT, TCP+UDP):
+  • 23 (Telnet), 135, 137, 138, 139, 445 (RPC / NetBIOS / SMB), 1900 (SSDP), 4444, 31337
+
+4. DIRECTION POLICY SUMMARY (NORMAL MODE):
+  • Inbound (IN) from Internet: Blocked by default except SSH {sshPort} and explicit Allow rules.
+  • Outbound (OUT) to Internet: Blocked by default except system essentials above and permitted Apps.
+  • Switch to 'Allow Out & Block In (AllowOutgoing)' if you want all Apps permitted Outbound by default.";
+
+            using var dlg = new Form
+            {
+                Text = Utils.T("LinuxFW Default Open & Blocked Ports Note", "Ghi chú Cổng mặc định mở & chặn trên LinuxFW"),
+                Icon = AppIcons.ShieldBlue,
+                FormBorderStyle = FormBorderStyle.Sizable,
+                MaximizeBox = true,
+                MinimizeBox = false,
+                StartPosition = FormStartPosition.CenterParent,
+                ClientSize = new Size(760, 520),
+                MinimumSize = new Size(580, 400)
+            };
+            var txt = new TextBox
+            {
+                Dock = DockStyle.Fill,
+                Multiline = true,
+                ReadOnly = true,
+                ScrollBars = ScrollBars.Vertical,
+                Font = new Font("Consolas", 9.5f),
+                Text = note.Replace("\r\n", "\n").Replace("\n", "\r\n"),
+                SelectionStart = 0,
+                SelectionLength = 0
+            };
+            var pnlBottom = new Panel { Dock = DockStyle.Bottom, Height = 44 };
+            var btnCopy = new Button { Text = Utils.T("Copy Note", "Sao chép ghi chú"), Location = new Point(12, 8), Size = new Size(145, 28) };
+            btnCopy.Click += (_, _) => Clipboard.SetText(txt.Text);
+            var btnOk = new Button { Text = Utils.T("Close", "Đóng"), DialogResult = DialogResult.OK, Location = new Point(656, 8), Size = new Size(92, 28), Anchor = AnchorStyles.Top | AnchorStyles.Right };
+            pnlBottom.Controls.AddRange(new Control[] { btnCopy, btnOk });
+            dlg.CancelButton = btnOk;
+            dlg.Controls.AddRange(new Control[] { txt, pnlBottom });
+            Utils.ApplyTheme(dlg, cfg);
+            dlg.ShowDialog(owner);
+        }
+
+        private string? PromptSimple(string title, string prompt, string def)
+        {
+            using var f = new Form { Text = title, Icon = AppIcons.ShieldBlue, FormBorderStyle = FormBorderStyle.FixedDialog, MaximizeBox = false, MinimizeBox = false, StartPosition = FormStartPosition.CenterParent, ClientSize = new Size(420, 130) };
+            var lbl = new Label { Text = prompt, Location = new Point(12, 12), Size = new Size(396, 20), AutoEllipsis = true };
             var tb = new TextBox { Text = def, Location = new Point(12, 38), Width = 396 };
-            var ok = new Button { Text = "OK", DialogResult = DialogResult.OK, Location = new Point(236, 80), Size = new Size(80, 28) };
-            var cancel = new Button { Text = "Cancel", DialogResult = DialogResult.Cancel, Location = new Point(328, 80), Size = new Size(80, 28) };
+            var ok = new Button { Text = Utils.T("OK", "Đồng ý"), DialogResult = DialogResult.OK, Location = new Point(236, 80), Size = new Size(84, 28) };
+            var cancel = new Button { Text = Utils.T("Cancel", "Hủy"), DialogResult = DialogResult.Cancel, Location = new Point(328, 80), Size = new Size(80, 28) };
             f.AcceptButton = ok; f.CancelButton = cancel; f.Controls.AddRange(new Control[] { lbl, tb, ok, cancel });
-            return f.ShowDialog() == DialogResult.OK ? tb.Text : null;
+            Utils.ApplyTheme(f, Config);
+            return f.ShowDialog(this) == DialogResult.OK ? tb.Text : null;
         }
     }
 }

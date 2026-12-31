@@ -40,9 +40,14 @@ namespace LinuxFWController
             if (cmbSubjectKind.SelectedIndex < 0) cmbSubjectKind.SelectedIndex = 0;
 
             cmbDir = new ComboBox { Location = new Point(386, y), Width = 118, DropDownStyle = ComboBoxStyle.DropDownList };
-            cmbDir.Items.AddRange(new object[] { "In", "Out", "InOut" });
-            cmbDir.SelectedItem = Result.Direction;
-            if (cmbDir.SelectedIndex < 0) cmbDir.SelectedIndex = 1;
+            cmbDir.Items.AddRange(new object[]
+            {
+                Utils.T("⬇ In", "⬇ Vào (In)"),
+                Utils.T("⬆ Out", "⬆ Ra (Out)"),
+                Utils.T("⇅ InOut", "⇅ Cả 2 (InOut)")
+            });
+            cmbDir.SelectedIndex = string.Equals(Result.Direction, "In", StringComparison.OrdinalIgnoreCase) ? 0
+                : (string.Equals(Result.Direction, "InOut", StringComparison.OrdinalIgnoreCase) ? 2 : 1);
             y += 30;
 
             Controls.Add(new Label { Text = Utils.T("App / Service (*):", "Đường dẫn App (*):"), Location = new Point(14, y + 3), AutoSize = true });
@@ -62,7 +67,7 @@ namespace LinuxFWController
             rbRec = new RadioButton { Text = Utils.T("Recurring days & hours", "Lặp lại hàng tuần"), Location = new Point(210, y), AutoSize = true, Checked = Result.Kind != "OnceRange" };
             y += 28;
 
-            Controls.Add(new Label { Text = "Start -> End:", Location = new Point(14, y + 3), AutoSize = true });
+            Controls.Add(new Label { Text = Utils.T("Start -> End:", "Bắt đầu -> Kết thúc:"), Location = new Point(14, y + 3), AutoSize = true });
             dtpOnceS = new DateTimePicker { Format = DateTimePickerFormat.Custom, CustomFormat = "yyyy-MM-dd HH:mm", Location = new Point(145, y), Width = 172, Value = Result.StartTimeUtc?.ToLocalTime() ?? DateTime.Now };
             dtpOnceE = new DateTimePicker { Format = DateTimePickerFormat.Custom, CustomFormat = "yyyy-MM-dd HH:mm", Location = new Point(328, y), Width = 176, Value = Result.EndTimeUtc?.ToLocalTime() ?? DateTime.Now.AddHours(2) };
             y += 32;
@@ -74,13 +79,19 @@ namespace LinuxFWController
             Controls.Add(new Label { Text = $"UTC{(tz >= TimeSpan.Zero ? "+" : "-")}{tz:hh\\:mm}", Location = new Point(386, y + 4), AutoSize = true });
             y += 34;
 
-            string[] dn = { "CN", "T2", "T3", "T4", "T5", "T6", "T7" };
+            string[] dn = Utils.IsVietnameseUi
+                ? new[] { "CN", "T2", "T3", "T4", "T5", "T6", "T7" }
+                : new[] { "Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat" };
             for (int d = 0; d < 7; ++d) { chkDays[d] = new CheckBox { Text = dn[d], Location = new Point(14 + d * 70, y), AutoSize = true, Checked = (Result.DaysMask & (1 << d)) != 0 }; Controls.Add(chkDays[d]); }
             y += 32;
 
             Controls.Add(new Label { Text = Utils.T("Outside window:", "Ngoài khung giờ:"), Location = new Point(14, y + 3), AutoSize = true });
             cmbOutside = new ComboBox { Location = new Point(145, y), Width = 359, DropDownStyle = ComboBoxStyle.DropDownList };
-            cmbOutside.Items.AddRange(new object[] { "Revert", "Opposite" });
+            cmbOutside.Items.AddRange(new object[]
+            {
+                Utils.T("Revert (Remove temporary rule)", "Revert (Hoàn tác khi hết giờ)"),
+                Utils.T("Opposite (Invert Allow <-> Block)", "Opposite (Đảo ngược Mở <-> Chặn)")
+            });
             cmbOutside.SelectedIndex = string.Equals(Result.OutsideBehavior, "Opposite", StringComparison.OrdinalIgnoreCase) ? 1 : 0;
             y += 42;
 
@@ -124,7 +135,7 @@ namespace LinuxFWController
             Result.Enabled = chkEnabled.Checked;
             Result.Action = cmbAction.SelectedItem?.ToString() ?? "Block";
             Result.SubjectKind = cmbSubjectKind.SelectedItem?.ToString() ?? "Executable";
-            Result.Direction = cmbDir.SelectedItem?.ToString() ?? "Out";
+            Result.Direction = cmbDir.SelectedIndex switch { 0 => "In", 2 => "InOut", _ => "Out" };
             Result.Target = string.IsNullOrWhiteSpace(txtTarget.Text) ? "*" : txtTarget.Text.Trim();
             Result.RemoteAddresses = txtIp.Text.Trim();
             Result.Ports = txtPort.Text.Trim();
@@ -137,7 +148,7 @@ namespace LinuxFWController
             int mask = 0; for (int d = 0; d < 7; ++d) if (chkDays[d].Checked) mask |= (1 << d);
             Result.DaysMask = mask;
             Result.UtcOffsetMinutes = (int)Math.Round(TimeZoneInfo.Local.GetUtcOffset(DateTime.Now).TotalMinutes);
-            Result.OutsideBehavior = cmbOutside.SelectedItem?.ToString() ?? "Revert";
+            Result.OutsideBehavior = cmbOutside.SelectedIndex == 1 ? "Opposite" : "Revert";
             DialogResult = DialogResult.OK; Close();
         }
     }
@@ -170,7 +181,7 @@ namespace LinuxFWController
             ListViewSortHelper.Attach(list);
 
             bool dark = Utils.IsDarkModeActive(cfg);
-            var leg = Utils.CreateLegendStrip(dark, (Utils.GetBlockedRowBackColor(dark), "Red: Block"), (dark ? Color.FromArgb(30, 30, 30) : SystemColors.Window, "No color: Allow"), (Utils.GetDisabledRowBackColor(dark), "Gray: Disabled"));
+            var leg = Utils.CreateLegendStrip(dark, (Utils.GetBlockedRowBackColor(dark), Utils.T("Red: Block", "Đỏ: Chặn")), (dark ? Color.FromArgb(30, 30, 30) : SystemColors.Window, Utils.T("No color: Allow", "Không màu: Cho phép")), (Utils.GetDisabledRowBackColor(dark), Utils.T("Gray: Disabled", "Xám: Tắt")));
             leg.Location = new Point(12, 376); leg.Anchor = AnchorStyles.Bottom | AnchorStyles.Left;
             lblStatus = new Label { Location = new Point(360, 376), Size = new Size(528, 20), Anchor = AnchorStyles.Bottom | AnchorStyles.Left | AnchorStyles.Right, TextAlign = ContentAlignment.MiddleRight, AutoEllipsis = true };
 
@@ -237,7 +248,8 @@ namespace LinuxFWController
             {
                 string win = sr.Kind == "OnceRange" ? $"{sr.StartTimeUtc?.ToLocalTime():MM-dd HH:mm}->{sr.EndTimeUtc?.ToLocalTime():MM-dd HH:mm}"
                     : $"{TimeSpan.FromSeconds(sr.StartSeconds):hh\\:mm}-{TimeSpan.FromSeconds(sr.EndSeconds):hh\\:mm}";
-                var li = new ListViewItem(new[] { $"{sr.SubjectKind}: {sr.Target}", sr.Action, $"{sr.Direction} {sr.RemoteAddresses} {sr.Ports}/{sr.Protocol}".Trim(), win, sr.Enabled ? "Enabled" : "Disabled" }) { Tag = sr };
+                string dirBadge = sr.Direction switch { "In" => "⬇ IN", "Out" => "⬆ OUT", _ => "⇅ IN+OUT" };
+                var li = new ListViewItem(new[] { $"{sr.SubjectKind}: {sr.Target}", sr.Action, $"{dirBadge} {sr.RemoteAddresses} {sr.Ports}/{sr.Protocol}".Trim(), win, sr.Enabled ? Utils.T("Enabled", "Đang bật") : Utils.T("Disabled", "Đang tắt") }) { Tag = sr };
                 if (!sr.Enabled) li.BackColor = Utils.GetDisabledRowBackColor(dark);
                 else if (string.Equals(sr.Action, "Block", StringComparison.OrdinalIgnoreCase)) li.BackColor = Utils.GetBlockedRowBackColor(dark);
                 list.Items.Add(li);

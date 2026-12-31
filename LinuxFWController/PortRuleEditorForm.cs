@@ -296,6 +296,7 @@ namespace LinuxFWController
         private readonly TextBox txtTarget, txtLocalPorts, txtRemotePorts, txtRemoteIp, txtName;
         private readonly CheckBox chkKernelBlocklist, chkDisabled;
         private readonly Button btnPresets, btnLan, btnAnyIp;
+        private readonly Label lblPortHint;
         private readonly bool NativeOnlyMode;
 
         public PortRuleEditModel Result { get; }
@@ -321,8 +322,12 @@ namespace LinuxFWController
 
             grpScope.Controls.Add(new Label { Text = Utils.T("Action:", "Hành động:"), Location = new Point(12, 26), AutoSize = true });
             cmbAction = new ComboBox { Location = new Point(150, 23), Width = 155, DropDownStyle = ComboBoxStyle.DropDownList };
-            cmbAction.Items.AddRange(new object[] { "Allow", "Block" });
-            cmbAction.SelectedItem = string.Equals(Result.Action, "Block", StringComparison.OrdinalIgnoreCase) ? "Block" : "Allow";
+            cmbAction.Items.AddRange(new object[]
+            {
+                new NativeBackendItem("Allow", Utils.T("Allow (Permit)", "Cho phép (Allow)")),
+                new NativeBackendItem("Block", Utils.T("Block (Drop)", "Chặn (Block)"))
+            });
+            cmbAction.SelectedIndex = string.Equals(Result.Action, "Block", StringComparison.OrdinalIgnoreCase) ? 1 : 0;
 
             chkDisabled = new CheckBox { Text = Utils.T("Disable rule (pause)", "Tạm tắt quy tắc này"), Location = new Point(322, 25), AutoSize = true, Checked = Result.Disabled };
 
@@ -353,12 +358,17 @@ namespace LinuxFWController
             var grpPorts = new GroupBox { Text = Utils.T("Direction, Protocol && Ports", "Chiều kết nối, Giao thức && Cổng"), Location = new Point(12, y), Size = new Size(551, 174) };
 
             grpPorts.Controls.Add(new Label { Text = Utils.T("Direction:", "Chiều:"), Location = new Point(12, 26), AutoSize = true });
-            cmbDirection = new ComboBox { Location = new Point(150, 23), Width = 147, DropDownStyle = ComboBoxStyle.DropDownList };
-            cmbDirection.Items.AddRange(new object[] { "In", "Out", "InOut" });
-            cmbDirection.SelectedItem = Result.Direction;
-            if (cmbDirection.SelectedIndex < 0) cmbDirection.SelectedIndex = 0;
+            cmbDirection = new ComboBox { Location = new Point(150, 23), Width = 155, DropDownStyle = ComboBoxStyle.DropDownList };
+            cmbDirection.Items.AddRange(new object[]
+            {
+                new NativeBackendItem("In", Utils.T("⬇ Inbound (IN)", "⬇ Chiều Vào (IN)")),
+                new NativeBackendItem("Out", Utils.T("⬆ Outbound (OUT)", "⬆ Chiều Ra (OUT)")),
+                new NativeBackendItem("InOut", Utils.T("⇅ Both (IN & OUT)", "⇅ Cả 2 chiều (IN & OUT)"))
+            });
+            cmbDirection.SelectedIndex = string.Equals(Result.Direction, "Out", StringComparison.OrdinalIgnoreCase) ? 1
+                : (string.Equals(Result.Direction, "InOut", StringComparison.OrdinalIgnoreCase) ? 2 : 0);
 
-            grpPorts.Controls.Add(new Label { Text = Utils.T("Protocol:", "Giao thức:"), Location = new Point(312, 26), AutoSize = true });
+            grpPorts.Controls.Add(new Label { Text = Utils.T("Protocol:", "Giao thức:"), Location = new Point(314, 26), AutoSize = true });
             cmbProtocol = new ComboBox { Location = new Point(382, 23), Width = 155, DropDownStyle = ComboBoxStyle.DropDownList };
             cmbProtocol.Items.AddRange(new object[] { "tcp", "udp", "tcpudp", "any" });
             cmbProtocol.SelectedItem = Result.Protocol?.ToLowerInvariant();
@@ -366,9 +376,11 @@ namespace LinuxFWController
 
             grpPorts.Controls.Add(new Label { Text = Utils.T("Local Port(s):", "Cổng nội bộ (IN):"), Location = new Point(12, 56), AutoSize = true });
             txtLocalPorts = new TextBox { Location = new Point(150, 53), Width = 147, Text = Result.LocalPorts };
+            Utils.SetPlaceholder(txtLocalPorts, Utils.T("Host/Listen port (IN)", "Cổng máy chủ (Chiều Vào)"));
 
             grpPorts.Controls.Add(new Label { Text = Utils.T("Remote Port(s):", "Cổng đích (OUT):"), Location = new Point(304, 56), AutoSize = true });
             txtRemotePorts = new TextBox { Location = new Point(406, 53), Width = 131, Text = Result.RemotePorts };
+            Utils.SetPlaceholder(txtRemotePorts, Utils.T("Target port (OUT)", "Cổng đích (Chiều Ra)"));
 
             btnPresets = new Button { Text = Utils.T("Common Ports ▾", "Chọn nhanh cổng ▾"), Location = new Point(150, 84), Size = new Size(147, 25) };
             var ctxPresets = BuildPresetsMenu();
@@ -379,12 +391,13 @@ namespace LinuxFWController
             cmbRateLimit.Items.AddRange(new object[] { "", "6/30s", "10/minute", "30/minute", "5/second", "20/second" });
             cmbRateLimit.Text = Result.RateLimit ?? "";
 
-            var lblPortHint = new Label
+            lblPortHint = new Label
             {
                 Text = Utils.T("Rate Limit: leave blank = unlimited; e.g. 6/30s (UFW LIMIT) or 10/minute.", "Giới hạn tốc độ: để trống = không giới hạn; vd: 6/30s (giống UFW LIMIT) hoặc 10/minute."),
                 Location = new Point(12, 144),
                 Size = new Size(525, 20),
-                ForeColor = SystemColors.GrayText
+                ForeColor = SystemColors.GrayText,
+                AutoEllipsis = true
             };
 
             grpPorts.Controls.AddRange(new Control[] { cmbDirection, cmbProtocol, txtLocalPorts, txtRemotePorts, btnPresets, cmbRateLimit, lblPortHint });
@@ -427,6 +440,7 @@ namespace LinuxFWController
 
             cmbAction.SelectedIndexChanged += (_, _) => UpdateControlStates();
             cmbSubjectKind.SelectedIndexChanged += (_, _) => UpdateControlStates();
+            cmbDirection.SelectedIndexChanged += (_, _) => UpdateControlStates();
             chkKernelBlocklist.CheckedChanged += (_, _) => UpdateControlStates();
             UpdateControlStates();
             Utils.ApplyTheme(this, cfg);
@@ -482,7 +496,7 @@ namespace LinuxFWController
                 {
                     if (!chkKernelBlocklist.Checked)
                     {
-                        cmbDirection.SelectedItem = cur.Dir;
+                        cmbDirection.SelectedIndex = cur.Dir == "Out" ? 1 : (cur.Dir == "InOut" ? 2 : 0);
                         cmbProtocol.SelectedItem = cur.Proto;
                     }
                     if (cur.Dir == "Out" && !chkKernelBlocklist.Checked)
@@ -504,7 +518,9 @@ namespace LinuxFWController
         private void UpdateControlStates()
         {
             bool isGlobal = string.Equals(cmbSubjectKind.SelectedItem?.ToString(), "Global", StringComparison.OrdinalIgnoreCase);
-            bool isBlock = string.Equals(cmbAction.SelectedItem?.ToString(), "Block", StringComparison.OrdinalIgnoreCase);
+            string actVal = (cmbAction.SelectedItem as NativeBackendItem)?.Value ?? "Allow";
+            bool isBlock = string.Equals(actVal, "Block", StringComparison.OrdinalIgnoreCase);
+            string dirVal = (cmbDirection.SelectedItem as NativeBackendItem)?.Value ?? "In";
 
             if (isGlobal) txtTarget.Text = "*";
             cmbSubjectKind.Enabled = !NativeOnlyMode;
@@ -522,7 +538,7 @@ namespace LinuxFWController
 
             if (kb)
             {
-                cmbDirection.SelectedItem = "InOut";
+                cmbDirection.SelectedIndex = 2;
                 cmbProtocol.SelectedItem = "tcpudp";
                 txtRemotePorts.Text = "";
                 txtRemoteIp.Text = "*";
@@ -540,6 +556,15 @@ namespace LinuxFWController
             cmbInterface.Enabled = !kb;
             chkDisabled.Enabled = !kb;
             txtName.Enabled = !kb;
+
+            lblPortHint.Text = kb
+                ? Utils.T("Kernel Blocklist blocks Local Port(s) on BOTH Inbound & Outbound.", "Chặn cứng kernel sẽ chặn Cổng nội bộ ở cả Chiều Vào & Chiều Ra.")
+                : dirVal switch
+                {
+                    "In" => Utils.T("⬇ Inbound: enter server listening port in 'Local Port(s)' (leave Remote Port blank).", "⬇ Chiều Vào: nhập cổng mở trên máy chủ vào ô 'Cổng nội bộ (IN)', bỏ trống Cổng đích."),
+                    "Out" => Utils.T("⬆ Outbound: enter destination port in 'Remote Port(s)' (leave Local Port blank).", "⬆ Chiều Ra: nhập cổng dịch vụ cần gọi ra vào ô 'Cổng đích (OUT)', bỏ trống Cổng nội bộ."),
+                    _ => Utils.T("⇅ Both: applies to Local Port (IN) and Remote Port (OUT). Leave Rate Limit blank if unlimited.", "⇅ Cả 2 chiều: áp dụng theo Cổng nội bộ (IN) / Cổng đích (OUT). Rate limit trống = không giới hạn.")
+                };
         }
 
         private void OnSave()
@@ -550,10 +575,10 @@ namespace LinuxFWController
             {
                 IsKernelBlocklist = chkKernelBlocklist.Checked,
                 Disabled = chkDisabled.Checked,
-                Action = cmbAction.SelectedItem?.ToString() ?? "Allow",
+                Action = (cmbAction.SelectedItem as NativeBackendItem)?.Value ?? "Allow",
                 SubjectKind = cmbSubjectKind.SelectedItem?.ToString() ?? "Global",
                 Target = txtTarget.Text.Trim(),
-                Direction = cmbDirection.SelectedItem?.ToString() ?? "In",
+                Direction = (cmbDirection.SelectedItem as NativeBackendItem)?.Value ?? "In",
                 Protocol = cmbProtocol.SelectedItem?.ToString() ?? "tcp",
                 LocalPorts = txtLocalPorts.Text.Trim(),
                 RemotePorts = txtRemotePorts.Text.Trim(),

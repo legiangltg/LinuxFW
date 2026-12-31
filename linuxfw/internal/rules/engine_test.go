@@ -226,3 +226,25 @@ func TestAutoBanSafetyAndTimezoneScheduleAndRateLimit(t *testing.T) {
 		t.Fatalf("expected Docker container LAN outbound allowed when DockerDefaultOutbound=BlockInternet")
 	}
 }
+
+func TestStrictTinyWallDefaultsDenyLanAndUnpromptedPorts(t *testing.T) {
+	cfg := DefaultConfig(22)
+	if cfg.AllowLocalSubnet {
+		t.Fatalf("expected AllowLocalSubnet=false by default (TinyWall strict default)")
+	}
+	now := time.Now().UTC()
+	if Evaluate(cfg, model.PacketContext{Direction: model.DirIn, Protocol: "TCP", RemoteIP: "192.168.1.50", LocalPort: 8080}, now).Allow {
+		t.Fatalf("expected unconfigured LAN inbound blocked when AllowLocalSubnet=false")
+	}
+	if Evaluate(cfg, model.PacketContext{Direction: model.DirOut, Protocol: "TCP", RemoteIP: "172.16.10.2", RemotePort: 5432, ExePath: "/usr/bin/python3"}, now).Allow {
+		t.Fatalf("expected unconfigured LAN outbound blocked when AllowLocalSubnet=false")
+	}
+	if !Evaluate(cfg, model.PacketContext{Direction: model.DirIn, Protocol: "TCP", RemoteIP: "203.0.113.5", LocalPort: 22}, now).Allow {
+		t.Fatalf("expected ProtectedSshPort 22 still allowed even when AllowLocalSubnet=false")
+	}
+	for _, ex := range cfg.AppExceptions {
+		if ex.ID != "sys-sshd" && ex.ID != "sys-ssh-service" {
+			t.Fatalf("unexpected auto-allowed system exception in strict default config: %s", ex.ID)
+		}
+	}
+}

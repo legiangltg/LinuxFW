@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.Globalization;
+using System.Linq;
 using System.Net;
 
 namespace LinuxFWController
@@ -164,6 +165,39 @@ namespace LinuxFWController
                 if (best == null || l.TimestampUtc > best.TimestampUtc) best = l;
             }
             return best;
+        }
+
+        internal static List<BlockLogEntry> SelectAlertBatch(
+            IEnumerable<BlockLogEntry> logs,
+            bool notifyIn,
+            bool notifyOut,
+            DateTime watermarkUtc,
+            HashSet<string> seenIds,
+            Dictionary<string, DateTime> cooldownUtc,
+            DateTime nowUtc,
+            LinuxFwServerConfig? liveConfig = null,
+            int maxCount = 8)
+        {
+            var res = new List<BlockLogEntry>();
+            if ((!notifyIn && !notifyOut) || maxCount <= 0) return res;
+            var pickedKeys = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            foreach (var l in logs.OrderByDescending(x => x.TimestampUtc))
+            {
+                if (!string.Equals(l.EventType, "BLOCK", StringComparison.OrdinalIgnoreCase)) continue;
+                bool isIn = string.Equals(l.Direction, "In", StringComparison.OrdinalIgnoreCase);
+                if (isIn && !notifyIn) continue;
+                if (!isIn && !notifyOut) continue;
+                if (!string.IsNullOrEmpty(l.Id) && seenIds.Contains(l.Id)) continue;
+                if (l.TimestampUtc <= watermarkUtc) continue;
+                string key = GetDedupeKey(l);
+                if (pickedKeys.Contains(key)) continue;
+                if (cooldownUtc.TryGetValue(key, out var until) && nowUtc < until) continue;
+                if (liveConfig != null && IsMatchedByAllowRule(liveConfig, l)) continue;
+                pickedKeys.Add(key);
+                res.Add(l);
+                if (res.Count >= maxCount) break;
+            }
+            return res;
         }
     }
 }

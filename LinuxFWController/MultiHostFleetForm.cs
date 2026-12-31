@@ -63,7 +63,7 @@ namespace LinuxFWController
             lvFleet = new ListView
             {
                 Location = new Point(12, 34),
-                Size = new Size(996, 270),
+                Size = new Size(996, 248),
                 Anchor = AnchorStyles.Top | AnchorStyles.Bottom | AnchorStyles.Left | AnchorStyles.Right,
                 View = View.Details,
                 CheckBoxes = true,
@@ -83,58 +83,74 @@ namespace LinuxFWController
             var grpOps = new GroupBox
             {
                 Text = Utils.T("Fleet Operations & Rule Synchronization", "Thao tác hàng loạt & Đồng bộ cấu hình"),
-                Location = new Point(12, 312),
-                Size = new Size(996, 178),
+                Location = new Point(12, 290),
+                Size = new Size(996, 200),
                 Anchor = AnchorStyles.Bottom | AnchorStyles.Left | AnchorStyles.Right
             };
 
-            int gy = 22;
-            btnCheckAll = new Button { Text = Utils.T("Check All Servers", "Kiểm tra trạng thái"), Location = new Point(12, gy), Size = new Size(175, 28), Image = AppIcons.RefreshBitmap, TextImageRelation = TextImageRelation.ImageBeforeText };
+            var tlpOps = new TableLayoutPanel
+            {
+                Dock = DockStyle.Fill,
+                Padding = new Padding(8, 4, 8, 4),
+                ColumnCount = 1,
+                RowCount = 4,
+                BackColor = Color.Transparent
+            };
+            tlpOps.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100f));
+            tlpOps.RowStyles.Add(new RowStyle(SizeType.AutoSize));
+            tlpOps.RowStyles.Add(new RowStyle(SizeType.AutoSize));
+            tlpOps.RowStyles.Add(new RowStyle(SizeType.AutoSize));
+            tlpOps.RowStyles.Add(new RowStyle(SizeType.AutoSize));
+
+            var flpTop = new FlowLayoutPanel { Dock = DockStyle.Fill, AutoSize = true, WrapContents = true, Margin = new Padding(0, 0, 0, 4) };
+            btnCheckAll = new Button { Text = Utils.T("Check All Servers", "Kiểm tra trạng thái"), Size = new Size(168, 28), Margin = new Padding(0, 0, 6, 4), Image = AppIcons.RefreshBitmap, TextImageRelation = TextImageRelation.ImageBeforeText };
             btnCheckAll.Click += async (_, _) => await RefreshFleetAsync();
 
-            var btnSelAll = new Button { Text = Utils.T("Select All", "Chọn tất cả"), Location = new Point(195, gy), Size = new Size(95, 28) };
+            var btnSelAll = new Button { Text = Utils.T("Select All", "Chọn tất cả"), Size = new Size(92, 28), Margin = new Padding(0, 0, 4, 4) };
             btnSelAll.Click += (_, _) => { foreach (ListViewItem li in lvFleet.Items) li.Checked = true; };
 
-            var btnSelNone = new Button { Text = Utils.T("Select None", "Bỏ chọn"), Location = new Point(296, gy), Size = new Size(85, 28) };
+            var btnSelNone = new Button { Text = Utils.T("Select None", "Bỏ chọn"), Size = new Size(82, 28), Margin = new Padding(0, 0, 8, 4) };
             btnSelNone.Click += (_, _) => { foreach (ListViewItem li in lvFleet.Items) li.Checked = false; };
 
-            btnDeployBatch = new Button { Text = Utils.T("Batch Install/Update linuxfw", "Cài/Cập nhật linuxfw (đã tích)"), Location = new Point(390, gy), Size = new Size(215, 28) };
+            btnDeployBatch = new Button { Text = Utils.T("Batch Install/Update linuxfw", "Cài/Cập nhật linuxfw"), Size = new Size(192, 28), Margin = new Padding(0, 0, 8, 4) };
             btnDeployBatch.Click += async (_, _) => await BatchInstallAsync();
 
-            cmbBatchMode = new ComboBox { Location = new Point(620, gy + 2), Width = 155, DropDownStyle = ComboBoxStyle.DropDownList };
+            cmbBatchMode = new ComboBox { Width = 148, DropDownStyle = ComboBoxStyle.DropDownList, Margin = new Padding(0, 3, 6, 4) };
             cmbBatchMode.Items.AddRange(new object[] { "Normal", "AllowOutgoing", "LanOnly", "Learning", "BlockAll", "Disabled" });
             cmbBatchMode.SelectedIndex = 0;
 
-            btnApplyMode = new Button { Text = Utils.T("Apply Mode (Checked)", "Đổi Mode (đã tích)"), Location = new Point(782, gy), Size = new Size(198, 28) };
+            btnApplyMode = new Button { Text = Utils.T("Apply Mode (Checked)", "Đổi Mode (đã tích)"), Size = new Size(168, 28), Margin = new Padding(0, 0, 0, 4) };
             btnApplyMode.Click += async (_, _) => await BatchSetModeAsync();
+            flpTop.Controls.AddRange(new Control[] { btnCheckAll, btnSelAll, btnSelNone, btnDeployBatch, cmbBatchMode, btnApplyMode });
 
-            gy += 40;
-            grpOps.Controls.Add(new Label { Text = Utils.T("Rule Source:", "Nguồn cấu hình:"), Location = new Point(12, gy + 3), AutoSize = true });
-            cmbSource = new ComboBox { Location = new Point(120, gy), Width = 350, DropDownStyle = ComboBoxStyle.DropDownList };
+            var flpSrc = new FlowLayoutPanel { Dock = DockStyle.Fill, AutoSize = true, WrapContents = true, Margin = new Padding(0, 2, 0, 2) };
+            flpSrc.Controls.Add(new Label { Text = Utils.T("Rule Source:", "Nguồn cấu hình:"), AutoSize = true, Margin = new Padding(0, 6, 6, 2) });
+            cmbSource = new ComboBox { Width = 330, DropDownStyle = ComboBoxStyle.DropDownList, Margin = new Padding(0, 2, 14, 2) };
+            chkKeepSshMode = new CheckBox { Text = Utils.T("Keep each target host's Safe SSH Port & Mode", "Giữ nguyên cổng SSH bảo vệ & Mode riêng từng máy đích"), AutoSize = true, Checked = true, Margin = new Padding(0, 5, 0, 2) };
+            flpSrc.Controls.AddRange(new Control[] { cmbSource, chkKeepSshMode });
 
-            chkKeepSshMode = new CheckBox { Text = Utils.T("Keep each target host's Safe SSH Port & Mode", "Giữ nguyên cổng SSH bảo vệ & Mode riêng của từng máy đích"), Location = new Point(485, gy + 2), AutoSize = true, Checked = true };
+            var flpChecks = new FlowLayoutPanel { Dock = DockStyle.Fill, AutoSize = true, WrapContents = true, Margin = new Padding(0, 2, 0, 4) };
+            chkApps = new CheckBox { Text = Utils.T("App & Port Rules", "Quy tắc App & Cổng"), AutoSize = true, Checked = true, Margin = new Padding(0, 2, 12, 2) };
+            chkLan = new CheckBox { Text = "IP / LAN / GeoIP", AutoSize = true, Checked = true, Margin = new Padding(0, 2, 12, 2) };
+            chkDocker = new CheckBox { Text = Utils.T("Docker Rules", "Quy tắc Docker"), AutoSize = true, Checked = true, Margin = new Padding(0, 2, 12, 2) };
+            chkBlocklists = new CheckBox { Text = "Blocklists (+/etc/hosts)", AutoSize = true, Checked = true, Margin = new Padding(0, 2, 12, 2) };
+            chkSched = new CheckBox { Text = Utils.T("Schedules", "Lịch trình"), AutoSize = true, Checked = true, Margin = new Padding(0, 2, 12, 2) };
+            chkSec = new CheckBox { Text = Utils.T("Ping / Auto-Ban / Webhook / Kernel", "Ping / Auto-Ban / Webhook / Kernel"), AutoSize = true, Checked = false, Margin = new Padding(0, 2, 0, 2) };
+            flpChecks.Controls.AddRange(new Control[] { chkApps, chkLan, chkDocker, chkBlocklists, chkSched, chkSec });
 
-            gy += 34;
-            chkApps = new CheckBox { Text = Utils.T("App & Port Rules", "Quy tắc App & Cổng"), Location = new Point(12, gy), AutoSize = true, Checked = true };
-            chkLan = new CheckBox { Text = Utils.T("IP / LAN / GeoIP", "IP / LAN / GeoIP"), Location = new Point(165, gy), AutoSize = true, Checked = true };
-            chkDocker = new CheckBox { Text = Utils.T("Docker Rules", "Quy tắc Docker"), Location = new Point(305, gy), AutoSize = true, Checked = true };
-            chkBlocklists = new CheckBox { Text = Utils.T("Blocklists (+/etc/hosts)", "Blocklists (+/etc/hosts)"), Location = new Point(435, gy), AutoSize = true, Checked = true };
-            chkSched = new CheckBox { Text = Utils.T("Schedules", "Lịch trình"), Location = new Point(610, gy), AutoSize = true, Checked = true };
-            chkSec = new CheckBox { Text = Utils.T("ICMP Ping / Auto-Ban / Webhook / Kernel", "ICMP Ping / Auto-Ban / Webhook / Kernel"), Location = new Point(705, gy), AutoSize = true, Checked = false };
-
-            gy += 34;
-            btnSync = new Button { Text = Utils.T("Sync Checked Sections to Selected Target Servers", "Đồng bộ các mục đã chọn sang các máy chủ đã tích"), Location = new Point(12, gy), Size = new Size(390, 32), Image = AppIcons.AddBitmap, TextImageRelation = TextImageRelation.ImageBeforeText };
+            var flpBottom = new FlowLayoutPanel { Dock = DockStyle.Fill, AutoSize = true, WrapContents = true, Margin = new Padding(0) };
+            btnSync = new Button { Text = Utils.T("Sync Checked Sections to Selected Target Servers", "Đồng bộ các mục đã chọn sang các máy chủ đã tích"), Size = new Size(390, 32), Margin = new Padding(0, 0, 10, 0), Image = AppIcons.AddBitmap, TextImageRelation = TextImageRelation.ImageBeforeText };
             btnSync.Click += async (_, _) => await BatchSyncAsync();
 
-            var btnOpenHost = new Button { Text = Utils.T("Connect Selected Host in Dashboard", "Chuyển điều khiển máy đang chọn"), Location = new Point(414, gy), Size = new Size(270, 32), Enabled = SelectActiveHostCallback != null };
+            var btnOpenHost = new Button { Text = Utils.T("Connect Selected Host in Dashboard", "Chuyển điều khiển máy đang chọn"), Size = new Size(270, 32), Margin = new Padding(0), Enabled = SelectActiveHostCallback != null };
             btnOpenHost.Click += async (_, _) => await ConnectHighlightedHostAsync();
+            flpBottom.Controls.AddRange(new Control[] { btnSync, btnOpenHost });
 
-            grpOps.Controls.AddRange(new Control[]
-            {
-                btnCheckAll, btnSelAll, btnSelNone, btnDeployBatch, cmbBatchMode, btnApplyMode,
-                cmbSource, chkKeepSshMode, chkApps, chkLan, chkDocker, chkBlocklists, chkSched, chkSec,
-                btnSync, btnOpenHost
-            });
+            tlpOps.Controls.Add(flpTop, 0, 0);
+            tlpOps.Controls.Add(flpSrc, 0, 1);
+            tlpOps.Controls.Add(flpChecks, 0, 2);
+            tlpOps.Controls.Add(flpBottom, 0, 3);
+            grpOps.Controls.Add(tlpOps);
 
             txtLog = new TextBox
             {

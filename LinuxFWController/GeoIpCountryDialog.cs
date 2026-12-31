@@ -80,9 +80,11 @@ namespace LinuxFWController
             cmbAction = new ComboBox { Location = new Point(12, 326), Width = 464, DropDownStyle = ComboBoxStyle.DropDownList };
             cmbAction.Items.AddRange(new object[]
             {
-                Utils.T("Block Inbound & Outbound (All Ports)", "Chặn cả Chiều Vào & Chiều Ra (Mọi cổng)"),
-                Utils.T("Block Inbound Only (Selected Ports or All)", "Chỉ chặn Chiều Vào (IN)"),
-                Utils.T("Allow Inbound (Selected Ports or All)", "Cho phép Chiều Vào (Allow IN)")
+                Utils.T("⇅ Block Inbound & Outbound (All Ports)", "⇅ Chặn cả Chiều Vào & Chiều Ra (Mọi cổng)"),
+                Utils.T("⬇ Block Inbound Only (IN)", "⬇ Chỉ chặn Chiều Vào (IN)"),
+                Utils.T("⬇ Allow Inbound Only (IN)", "⬇ Cho phép Chiều Vào (Allow IN)"),
+                Utils.T("⬆ Block Outbound Only (OUT)", "⬆ Chỉ chặn Chiều Ra (OUT)"),
+                Utils.T("⬆ Allow Outbound Only (OUT)", "⬆ Cho phép Chiều Ra (Allow OUT)")
             });
             cmbAction.SelectedIndex = 0;
 
@@ -152,8 +154,14 @@ namespace LinuxFWController
             {
                 string ports = txtPorts.Text.Trim();
                 string proto = cmbProto.SelectedItem?.ToString() ?? "any";
-                string inAct = cmbAction.SelectedIndex == 2 ? "Allow" : "Block";
-                string outAct = cmbAction.SelectedIndex == 0 ? "Block" : "Default";
+                (string inAct, string outAct) = cmbAction.SelectedIndex switch
+                {
+                    1 => ("Block", "Default"),
+                    2 => ("Allow", "Default"),
+                    3 => ("Default", "Block"),
+                    4 => ("Default", "Allow"),
+                    _ => ("Block", "Block")
+                };
 
                 foreach (string cc in codes)
                 {
@@ -170,9 +178,9 @@ namespace LinuxFWController
                         Address = string.Join(",", cidrs),
                         Protocol = proto,
                         InboundAction = inAct,
-                        InboundPorts = string.IsNullOrEmpty(ports) ? null : ports,
+                        InboundPorts = (inAct != "Default" && !string.IsNullOrEmpty(ports)) ? ports : null,
                         OutboundAction = outAct,
-                        OutboundPorts = (outAct == "Block" && !string.IsNullOrEmpty(ports)) ? ports : null,
+                        OutboundPorts = (outAct != "Default" && !string.IsNullOrEmpty(ports)) ? ports : null,
                         Note = $"[GeoIP: {cc.ToUpperInvariant()}] ({cidrs.Count} CIDRs)"
                     });
                 }
