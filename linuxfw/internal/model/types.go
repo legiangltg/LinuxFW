@@ -1,6 +1,9 @@
 package model
 
-import "time"
+import (
+	"strings"
+	"time"
+)
 
 type FirewallMode string
 
@@ -103,6 +106,8 @@ type DockerContainerRule struct {
 	NetworkName    string `json:"networkName,omitempty"`
 	Address        string `json:"address"`        // Container IP or Docker bridge CIDR (e.g. 172.17.0.2 or 172.18.0.0/16)
 	OutboundPolicy string `json:"outboundPolicy"` // AllowAll | BlockInternet | BlockAll
+	AllowRemoteIps string `json:"allowRemoteIps,omitempty"`
+	BlockRemoteIps string `json:"blockRemoteIps,omitempty"`
 	Note           string `json:"note,omitempty"`
 }
 
@@ -159,23 +164,98 @@ type ConfigSnapshotInfo struct {
 }
 
 type ServerConfig struct {
-	Mode                  FirewallMode          `json:"mode"`
-	ProtectedSshPort      int                   `json:"protectedSshPort"`
-	AllowLocalSubnet      bool                  `json:"allowLocalSubnet"`
-	EnableExeHashGuard    bool                  `json:"enableExeHashGuard"`
-	EnablePortScanProtect bool                  `json:"enablePortScanProtect"`
-	EnableRawSocketBlock  bool                  `json:"enableRawSocketBlock"`
-	IcmpPingMode          string                `json:"icmpPingMode,omitempty"`          // AllowAll | BlockInternet | BlockAll
-	DockerDefaultOutbound string                `json:"dockerDefaultOutbound,omitempty"` // ""/AllowAll | BlockInternet | BlockAll
-	BlockedInterfaces     []string              `json:"blockedInterfaces,omitempty"`
-	Blocklists            BlocklistConfig       `json:"blocklists"`
-	AutoBan               AutoBanConfig         `json:"autoBan"`
-	Webhook               WebhookConfig         `json:"webhook"`
-	AppExceptions         []AppException        `json:"appExceptions"`
-	LanRules              []LanIpRule           `json:"lanRules"`
-	DockerRules           []DockerContainerRule `json:"dockerRules,omitempty"`
-	Schedules             []ScheduleRule        `json:"schedules,omitempty"`
-	UpdatedAtUtc          time.Time             `json:"updatedAtUtc"`
+	Mode                     FirewallMode          `json:"mode"`
+	ProtectedSshPort         int                   `json:"protectedSshPort"`
+	AllowLocalSubnet         bool                  `json:"allowLocalSubnet"`
+	BlockAllLanInbound       bool                  `json:"blockAllLanInbound,omitempty"`
+	BlockAllLanOutbound      bool                  `json:"blockAllLanOutbound,omitempty"`
+	BlockAllInternetInbound  bool                  `json:"blockAllInternetInbound,omitempty"`
+	BlockAllInternetOutbound bool                  `json:"blockAllInternetOutbound,omitempty"`
+	InboundInternetPolicy    string                `json:"inboundInternetPolicy,omitempty"`  // BlockWithExceptions | BlockAll | AllowAll
+	InboundLanPolicy         string                `json:"inboundLanPolicy,omitempty"`       // BlockWithExceptions | BlockAll | AllowAll
+	OutboundInternetPolicy   string                `json:"outboundInternetPolicy,omitempty"` // BlockWithExceptions | BlockAll | AllowAll
+	OutboundLanPolicy        string                `json:"outboundLanPolicy,omitempty"`      // BlockWithExceptions | BlockAll | AllowAll
+	EnableExeHashGuard       bool                  `json:"enableExeHashGuard"`
+	EnablePortScanProtect    bool                  `json:"enablePortScanProtect"`
+	EnableRawSocketBlock     bool                  `json:"enableRawSocketBlock"`
+	IcmpPingMode             string                `json:"icmpPingMode,omitempty"`          // AllowAll | BlockInternet | BlockAll
+	DockerDefaultOutbound    string                `json:"dockerDefaultOutbound,omitempty"` // ""/AllowAll | BlockInternet | BlockAll
+	BlockedInterfaces        []string              `json:"blockedInterfaces,omitempty"`
+	Blocklists               BlocklistConfig       `json:"blocklists"`
+	AutoBan                  AutoBanConfig         `json:"autoBan"`
+	Webhook                  WebhookConfig         `json:"webhook"`
+	AppExceptions            []AppException        `json:"appExceptions"`
+	LanRules                 []LanIpRule           `json:"lanRules"`
+	DockerRules              []DockerContainerRule `json:"dockerRules,omitempty"`
+	Schedules                []ScheduleRule        `json:"schedules,omitempty"`
+	UpdatedAtUtc             time.Time             `json:"updatedAtUtc"`
+}
+
+const (
+	ZoneBlockAll            = "BlockAll"
+	ZoneBlockWithExceptions = "BlockWithExceptions"
+	ZoneAllowAll            = "AllowAll"
+)
+
+type ZonePolicies struct {
+	InboundInternet  string
+	InboundLan       string
+	OutboundInternet string
+	OutboundLan      string
+}
+
+func normalizeZonePolicy(v string) string {
+	switch strings.TrimSpace(v) {
+	case ZoneBlockAll, ZoneBlockWithExceptions, ZoneAllowAll:
+		return strings.TrimSpace(v)
+	default:
+		return ""
+	}
+}
+
+// EffectiveZonePolicies resolves the 3-state directional zone policies (preserving legacy boolean configs).
+func (c ServerConfig) EffectiveZonePolicies() ZonePolicies {
+	zp := ZonePolicies{
+		InboundInternet:  normalizeZonePolicy(c.InboundInternetPolicy),
+		InboundLan:       normalizeZonePolicy(c.InboundLanPolicy),
+		OutboundInternet: normalizeZonePolicy(c.OutboundInternetPolicy),
+		OutboundLan:      normalizeZonePolicy(c.OutboundLanPolicy),
+	}
+	if zp.InboundInternet == "" {
+		if c.BlockAllInternetInbound {
+			zp.InboundInternet = ZoneBlockAll
+		} else {
+			zp.InboundInternet = ZoneBlockWithExceptions
+		}
+	}
+	if zp.InboundLan == "" {
+		if c.BlockAllLanInbound {
+			zp.InboundLan = ZoneBlockAll
+		} else if c.AllowLocalSubnet {
+			zp.InboundLan = ZoneAllowAll
+		} else {
+			zp.InboundLan = ZoneBlockWithExceptions
+		}
+	}
+	if zp.OutboundInternet == "" {
+		if c.BlockAllInternetOutbound {
+			zp.OutboundInternet = ZoneBlockAll
+		} else if c.Mode == ModeAllowOutgoing {
+			zp.OutboundInternet = ZoneAllowAll
+		} else {
+			zp.OutboundInternet = ZoneBlockWithExceptions
+		}
+	}
+	if zp.OutboundLan == "" {
+		if c.BlockAllLanOutbound {
+			zp.OutboundLan = ZoneBlockAll
+		} else if c.AllowLocalSubnet {
+			zp.OutboundLan = ZoneAllowAll
+		} else {
+			zp.OutboundLan = ZoneBlockWithExceptions
+		}
+	}
+	return zp
 }
 
 type PacketContext struct {

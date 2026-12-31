@@ -15,9 +15,9 @@ namespace LinuxFWController
         private readonly bool IsDark;
 
         private readonly Label lblSummary, lblNote;
-        private readonly Button btnToggleAutoLan, btnLanOnlyMode, btnRefresh, btnApplySpecials;
+        private readonly Button btnToggleAutoLan, btnRefresh, btnApplySpecials;
         private readonly TabControl tabs;
-        private readonly ListView lvSubnets, lvDevices, lvLanRules;
+        private readonly ListView lvSubnets, lvDevices;
         private readonly TextBox txtDeviceSearch;
         private readonly Dictionary<string, CheckBox> SpecialChecks = new(StringComparer.OrdinalIgnoreCase);
         private readonly CheckBox chkLanPingOnly;
@@ -52,17 +52,14 @@ namespace LinuxFWController
             lblSummary = new Label
             {
                 Location = new Point(12, 12),
-                Size = new Size(560, 22),
+                Size = new Size(720, 22),
                 Font = new Font(this.Font, FontStyle.Bold),
                 Anchor = AnchorStyles.Top | AnchorStyles.Left | AnchorStyles.Right,
                 AutoEllipsis = true
             };
 
-            btnToggleAutoLan = new Button { Text = Utils.T("Toggle LAN Auto-Allow", "Bật/Tắt Tự mở LAN"), Location = new Point(578, 8), Size = new Size(195, 28), Anchor = AnchorStyles.Top | AnchorStyles.Right };
+            btnToggleAutoLan = new Button { Text = Utils.T("Toggle LAN Auto-Allow", "Bật/Tắt Tự mở LAN"), Location = new Point(738, 8), Size = new Size(205, 28), Anchor = AnchorStyles.Top | AnchorStyles.Right };
             btnToggleAutoLan.Click += AsyncAct(ToggleAutoAllowLanAsync);
-
-            btnLanOnlyMode = new Button { Text = Utils.T("LAN Only Mode", "Chế độ Chỉ LAN"), Location = new Point(779, 8), Size = new Size(165, 28), Anchor = AnchorStyles.Top | AnchorStyles.Right };
-            btnLanOnlyMode.Click += AsyncAct(ToggleLanOnlyModeAsync);
 
             btnRefresh = new Button { Text = Utils.T("Refresh", "Làm mới"), Location = new Point(950, 8), Size = new Size(98, 28), Anchor = AnchorStyles.Top | AnchorStyles.Right, Image = AppIcons.RefreshBitmap, TextImageRelation = TextImageRelation.ImageBeforeText };
             btnRefresh.Click += AsyncAct(ReloadAsync);
@@ -199,28 +196,7 @@ namespace LinuxFWController
             });
             tpDevices.Controls.AddRange(new Control[] { lvDevices, pnlDevTop, flpDevBar });
 
-            // Tab 3: All LAN / IP Rules
-            var tpRules = new TabPage(Utils.T("All LAN && IP Rules", "Tất cả Quy tắc IP / LAN"));
-            lvLanRules = MakeLv(c => c == 0 ? SortColumnKind.IpAddress : SortColumnKind.Text);
-            lvLanRules.Dock = DockStyle.Fill;
-            lvLanRules.Columns.Add(Utils.T("IP / Subnet", "IP / Dải mạng"), 210);
-            lvLanRules.Columns.Add(Utils.T("⬇ Inbound (IN)", "⬇ Chiều Vào (IN)"), 160);
-            lvLanRules.Columns.Add(Utils.T("⬆ Outbound (OUT)", "⬆ Chiều Ra (OUT)"), 160);
-            lvLanRules.Columns.Add(Utils.T("Protocol", "Giao thức"), 90);
-            lvLanRules.Columns.Add(Utils.T("Note", "Ghi chú"), 370);
-            lvLanRules.DoubleClick += AsyncAct(EditSelectedLanRuleAsync);
-
-            var flpRuleBar = new FlowLayoutPanel { Dock = DockStyle.Bottom, AutoSize = true, AutoSizeMode = AutoSizeMode.GrowAndShrink, Padding = new Padding(4), WrapContents = true };
-            flpRuleBar.Controls.AddRange(new Control[]
-            {
-                MakeBtn(Utils.T("Add LAN / IP Rule...", "Thêm quy tắc LAN / IP..."), AppIcons.AddBitmap, AsyncAct(AddLanRuleAsync)),
-                MakeBtn(Utils.T("Edit Rule...", "Sửa quy tắc..."), AppIcons.EditBitmap, AsyncAct(EditSelectedLanRuleAsync)),
-                MakeBtn(Utils.T("On / Off", "Bật / Tắt"), null, AsyncAct(ToggleSelectedLanRuleAsync)),
-                MakeBtn(Utils.T("Delete Selected", "Xóa đã chọn"), AppIcons.RemoveBitmap, AsyncAct(DeleteSelectedLanRulesAsync))
-            });
-            tpRules.Controls.AddRange(new Control[] { lvLanRules, flpRuleBar });
-
-            tabs.TabPages.AddRange(new[] { tpOverview, tpDevices, tpRules });
+            tabs.TabPages.AddRange(new[] { tpOverview, tpDevices });
 
             var pnlLeg = Utils.CreateLegendStrip(
                 IsDark,
@@ -230,14 +206,12 @@ namespace LinuxFWController
             pnlLeg.Location = new Point(12, 614);
             pnlLeg.Anchor = AnchorStyles.Bottom | AnchorStyles.Left;
 
-            var btnFullMgr = new Button { Text = Utils.T("Full Rules Manager...", "Mở Quản lý tổng hợp..."), Location = new Point(756, 608), Size = new Size(185, 30), Anchor = AnchorStyles.Bottom | AnchorStyles.Right };
-            btnFullMgr.Click += (_, _) => HostCtrl.ShowRulesManager(2, this);
             var btnClose = new Button { Text = Utils.T("Close", "Đóng"), DialogResult = DialogResult.OK, Location = new Point(948, 608), Size = new Size(100, 30), Anchor = AnchorStyles.Bottom | AnchorStyles.Right };
             btnClose.Click += (_, _) => Close();
             this.CancelButton = btnClose;
 
-            Controls.AddRange(new Control[] { lblSummary, btnToggleAutoLan, btnLanOnlyMode, btnRefresh, tabs, pnlLeg, btnFullMgr, btnClose });
-            Utils.ApplyTheme(this, cfg, lvSubnets, lvDevices, lvLanRules);
+            Controls.AddRange(new Control[] { lblSummary, btnToggleAutoLan, btnRefresh, tabs, pnlLeg, btnClose });
+            Utils.ApplyTheme(this, cfg, lvSubnets, lvDevices);
             _ = ReloadAsync();
         }
 
@@ -293,19 +267,15 @@ namespace LinuxFWController
                 lblSummary.Text = Utils.T($"Native Firewall ({CurrentStatus.NativeFirewall}) — {DetectedSubnets.Count} subnet(s), {Devices.Count} LAN host(s)",
                                           $"Tường lửa gốc ({CurrentStatus.NativeFirewall}) — {DetectedSubnets.Count} dải LAN, {Devices.Count} thiết bị LAN");
                 btnToggleAutoLan.Enabled = false;
-                btnLanOnlyMode.Enabled = false;
                 btnApplySpecials.Enabled = false;
             }
             else
             {
-                string lanState = cfg.AllowLocalSubnet ? Utils.T("LAN Auto-Allow: ON", "Tự mở toàn bộ LAN: BẬT") : Utils.T("LAN Auto-Allow: BLOCKED (Strict)", "Tự mở toàn bộ LAN: ĐANG CHẶN (Strict)");
-                lblSummary.Text = $"Mode: {cfg.Mode} | {lanState} | {DetectedSubnets.Count} subnet(s) | {Devices.Count} LAN device(s)";
+                string masterBlock = (cfg.BlockAllLanInbound || cfg.BlockAllLanOutbound) ? Utils.T(" | BlockALL LAN Active (Overrides Auto-Allow)", " | Chặn toàn bộ LAN ĐANG BẬT (Ghi đè Tự mở LAN)") : "";
+                string lanState = cfg.AllowLocalSubnet ? Utils.T("LAN Auto-Allow: ON", "Tự mở LAN: BẬT") : Utils.T("LAN Auto-Allow: BLOCKED (Strict)", "Tự mở LAN: ĐANG CHẶN (Strict)");
+                lblSummary.Text = $"Mode: {cfg.Mode} | {lanState}{masterBlock} | {DetectedSubnets.Count} subnet(s) | {Devices.Count} device(s)";
                 btnToggleAutoLan.Enabled = true;
                 btnToggleAutoLan.Text = cfg.AllowLocalSubnet ? Utils.T("Disable LAN Auto-Allow", "Tắt Tự mở toàn bộ LAN") : Utils.T("Enable LAN Auto-Allow", "Bật Tự mở toàn bộ LAN");
-                btnLanOnlyMode.Enabled = true;
-                btnLanOnlyMode.Text = string.Equals(cfg.Mode, "LanOnly", StringComparison.OrdinalIgnoreCase)
-                    ? Utils.T("Back to Normal Mode", "Về chế độ Normal")
-                    : Utils.T("Switch to LAN Only", "Chỉ dùng LAN (Chặn Net)");
                 btnApplySpecials.Enabled = true;
             }
 
@@ -315,7 +285,6 @@ namespace LinuxFWController
 
             RenderSubnets();
             RenderDevices();
-            RenderLanRules();
         }
 
         private void RenderSubnets()
@@ -390,26 +359,6 @@ namespace LinuxFWController
             lvDevices.EndUpdate();
         }
 
-        private void RenderLanRules()
-        {
-            var cfg = CurrentStatus.Config;
-            Color redBg = Utils.GetBlockedRowBackColor(IsDark);
-            Color grayBg = Utils.GetDisabledRowBackColor(IsDark);
-            lvLanRules.BeginUpdate();
-            lvLanRules.Items.Clear();
-            foreach (var r in cfg.LanRules)
-            {
-                string inCol = $"{r.InboundAction}{(string.IsNullOrEmpty(r.InboundPorts) ? "" : $" :{r.InboundPorts}")}";
-                string outCol = $"{r.OutboundAction}{(string.IsNullOrEmpty(r.OutboundPorts) ? "" : $" :{r.OutboundPorts}")}";
-                var li = new ListViewItem(new[] { r.Address, inCol, outCol, r.Protocol, $"{(r.Enabled ? "" : "[Disabled] ")}{r.Note}".Trim() }) { Tag = r };
-                if (!r.Enabled) li.BackColor = grayBg;
-                else if (string.Equals(r.InboundAction, "Block", StringComparison.OrdinalIgnoreCase) || string.Equals(r.OutboundAction, "Block", StringComparison.OrdinalIgnoreCase))
-                    li.BackColor = redBg;
-                lvLanRules.Items.Add(li);
-            }
-            lvLanRules.EndUpdate();
-        }
-
         private async Task SaveAndRefreshAsync()
         {
             await Ssh.PushServerConfigAsync(CurrentStatus.Config);
@@ -419,16 +368,10 @@ namespace LinuxFWController
         private async Task ToggleAutoAllowLanAsync()
         {
             if (!Ssh.IsAgentInstalled) return;
-            CurrentStatus.Config.AllowLocalSubnet = !CurrentStatus.Config.AllowLocalSubnet;
+            var zp = ZonePolicyHelper.Resolve(CurrentStatus.Config);
+            bool curOpen = zp.InboundLan == ZonePolicyHelper.AllowAll && zp.OutboundLan == ZonePolicyHelper.AllowAll;
+            ZonePolicyHelper.SetBothLanPolicies(CurrentStatus.Config, !curOpen);
             await SaveAndRefreshAsync();
-        }
-
-        private async Task ToggleLanOnlyModeAsync()
-        {
-            if (!Ssh.IsAgentInstalled) return;
-            string target = string.Equals(CurrentStatus.Config.Mode, "LanOnly", StringComparison.OrdinalIgnoreCase) ? "Normal" : "LanOnly";
-            await Ssh.SetModeAsync(target);
-            await ReloadAsync();
         }
 
         private async Task ApplySelectedSubnetAsync(bool allowIn, bool allowOut)
@@ -498,42 +441,6 @@ namespace LinuxFWController
                 CurrentStatus.Config.LanRules[idx] = dlg.Result;
             }
             else CurrentStatus.Config.LanRules.Insert(0, dlg.Result);
-            await SaveAndRefreshAsync();
-        }
-
-        private async Task AddLanRuleAsync()
-        {
-            using var dlg = new LanRuleEditorForm(null, Config, CurrentStatus);
-            if (dlg.ShowDialog(this) != DialogResult.OK) return;
-            CurrentStatus.Config.LanRules.Insert(0, dlg.Result);
-            await SaveAndRefreshAsync();
-        }
-
-        private async Task EditSelectedLanRuleAsync()
-        {
-            if (lvLanRules.SelectedItems.Count != 1 || lvLanRules.SelectedItems[0].Tag is not LanIpRule r) return;
-            using var dlg = new LanRuleEditorForm(r, Config, CurrentStatus);
-            if (dlg.ShowDialog(this) != DialogResult.OK) return;
-            int idx = CurrentStatus.Config.LanRules.IndexOf(r);
-            if (idx >= 0) CurrentStatus.Config.LanRules[idx] = dlg.Result;
-            await SaveAndRefreshAsync();
-        }
-
-        private async Task ToggleSelectedLanRuleAsync()
-        {
-            if (lvLanRules.SelectedItems.Count == 0) return;
-            foreach (ListViewItem li in lvLanRules.SelectedItems)
-                if (li.Tag is LanIpRule r) r.Enabled = !r.Enabled;
-            await SaveAndRefreshAsync();
-        }
-
-        private async Task DeleteSelectedLanRulesAsync()
-        {
-            if (lvLanRules.SelectedItems.Count == 0) return;
-            var del = new HashSet<LanIpRule>();
-            foreach (ListViewItem li in lvLanRules.SelectedItems)
-                if (li.Tag is LanIpRule r) del.Add(r);
-            CurrentStatus.Config.LanRules.RemoveAll(del.Contains);
             await SaveAndRefreshAsync();
         }
     }

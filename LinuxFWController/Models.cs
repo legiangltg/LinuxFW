@@ -184,6 +184,8 @@ namespace LinuxFWController
         [JsonPropertyName("networkName")] public string? NetworkName { get; set; }
         [JsonPropertyName("address")] public string Address { get; set; } = string.Empty;
         [JsonPropertyName("outboundPolicy")] public string OutboundPolicy { get; set; } = "BlockInternet"; // AllowAll | BlockInternet | BlockAll
+        [JsonPropertyName("allowRemoteIps")] public string? AllowRemoteIps { get; set; }
+        [JsonPropertyName("blockRemoteIps")] public string? BlockRemoteIps { get; set; }
         [JsonPropertyName("note")] public string? Note { get; set; }
     }
 
@@ -214,6 +216,14 @@ namespace LinuxFWController
         [JsonPropertyName("mode")] public string Mode { get; set; } = "Normal"; // Normal | AllowOutgoing | BlockAll | LanOnly | Learning | Disabled
         [JsonPropertyName("protectedSshPort")] public int ProtectedSshPort { get; set; } = 22;
         [JsonPropertyName("allowLocalSubnet")] public bool AllowLocalSubnet { get; set; } = false;
+        [JsonPropertyName("blockAllLanInbound")] public bool BlockAllLanInbound { get; set; }
+        [JsonPropertyName("blockAllLanOutbound")] public bool BlockAllLanOutbound { get; set; }
+        [JsonPropertyName("blockAllInternetInbound")] public bool BlockAllInternetInbound { get; set; }
+        [JsonPropertyName("blockAllInternetOutbound")] public bool BlockAllInternetOutbound { get; set; }
+        [JsonPropertyName("inboundInternetPolicy")] public string? InboundInternetPolicy { get; set; }
+        [JsonPropertyName("inboundLanPolicy")] public string? InboundLanPolicy { get; set; }
+        [JsonPropertyName("outboundInternetPolicy")] public string? OutboundInternetPolicy { get; set; }
+        [JsonPropertyName("outboundLanPolicy")] public string? OutboundLanPolicy { get; set; }
         [JsonPropertyName("enableExeHashGuard")] public bool EnableExeHashGuard { get; set; }
         [JsonPropertyName("enablePortScanProtect")] public bool EnablePortScanProtect { get; set; } = true;
         [JsonPropertyName("enableRawSocketBlock")] public bool EnableRawSocketBlock { get; set; }
@@ -416,6 +426,8 @@ namespace LinuxFWController
         public bool ConnectionsShowOutbound { get; set; } = true;
         public bool ConnectionsProcessTree { get; set; } = false;
         public int ConnectionsRefreshSeconds { get; set; } = 3;
+        public bool ConnectionsResolveDns { get; set; } = true;
+        public bool ConnectionsCheckSignature { get; set; } = true;
         public bool AutoBackupOnChange { get; set; } = true;
         public bool AutoConnectLastHostOnStartup { get; set; } = false;
         public List<string> CompletedWizardHostIds { get => _completedWizardHostIds; set => _completedWizardHostIds = value ?? new(); }

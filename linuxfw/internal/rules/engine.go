@@ -140,24 +140,54 @@ func Evaluate(cfg model.ServerConfig, ctx model.PacketContext, nowUtc time.Time)
 		if !dr.Enabled || strings.TrimSpace(dr.Address) == "" {
 			continue
 		}
-		matchContainer := MatchesAddressList(ctx.LocalIP, dr.Address) || MatchesAddressList(ctx.RemoteIP, dr.Address)
-		if !matchContainer {
+		localMatches := MatchesAddressList(ctx.LocalIP, dr.Address)
+		remoteMatches := MatchesAddressList(ctx.RemoteIP, dr.Address)
+		if !localMatches && !remoteMatches {
 			continue
+		}
+		peerIP := ctx.RemoteIP
+		if !localMatches && remoteMatches {
+			peerIP = ctx.LocalIP
+		}
+		if strings.TrimSpace(dr.BlockRemoteIps) != "" && MatchesAddressList(peerIP, dr.BlockRemoteIps) {
+			return model.VerdictResult{Allow: false, Weight: WeightLanRule + 55, ReasonLabel: "Docker Block IP: " + dr.ContainerName, MatchedID: dr.ID}
+		}
+		if strings.TrimSpace(dr.AllowRemoteIps) != "" && MatchesAddressList(peerIP, dr.AllowRemoteIps) {
+			return model.VerdictResult{Allow: true, Weight: WeightLanRule + 55, ReasonLabel: "Docker Allow IP: " + dr.ContainerName, MatchedID: dr.ID}
 		}
 		switch dr.OutboundPolicy {
 		case "BlockAll":
 			return model.VerdictResult{Allow: false, Weight: WeightLanRule + 50, ReasonLabel: "Docker BlockAll: " + dr.ContainerName, MatchedID: dr.ID}
 		case "BlockInternet":
-			if ctx.Direction == model.DirOut && MatchesAddressList(ctx.LocalIP, dr.Address) {
+			if ctx.Direction == model.DirOut && localMatches {
 				if ClassifyNetwork(ctx.RemoteIP) == "Internet" {
 					return model.VerdictResult{Allow: false, Weight: WeightLanRule + 50, ReasonLabel: "Docker Block Internet: " + dr.ContainerName, MatchedID: dr.ID}
 				}
 				return model.VerdictResult{Allow: true, Weight: WeightLanRule + 50, ReasonLabel: "Docker LAN Permit: " + dr.ContainerName, MatchedID: dr.ID}
 			}
 		case "AllowAll":
-			if ctx.Direction == model.DirOut && MatchesAddressList(ctx.LocalIP, dr.Address) {
+			if ctx.Direction == model.DirOut && localMatches {
 				return model.VerdictResult{Allow: true, Weight: WeightLanRule + 50, ReasonLabel: "Docker Allow Outbound: " + dr.ContainerName, MatchedID: dr.ID}
 			}
+		}
+	}
+
+	// Directional Master Network Blocks (keep ProtectedSshPort & Loopback safe above)
+	zp := cfg.EffectiveZonePolicies()
+	netClass := ClassifyNetwork(ctx.RemoteIP)
+	if ctx.Direction == model.DirIn {
+		if zp.InboundLan == model.ZoneBlockAll && netClass == "Local" {
+			return model.VerdictResult{Allow: false, Weight: WeightBlocklist + 100, ReasonLabel: "Block All LAN (Inbound, No Exceptions)"}
+		}
+		if zp.InboundInternet == model.ZoneBlockAll && netClass == "Internet" {
+			return model.VerdictResult{Allow: false, Weight: WeightBlocklist + 100, ReasonLabel: "Block All Internet (Inbound, No Exceptions)"}
+		}
+	} else if ctx.Direction == model.DirOut {
+		if zp.OutboundLan == model.ZoneBlockAll && netClass == "Local" {
+			return model.VerdictResult{Allow: false, Weight: WeightBlocklist + 100, ReasonLabel: "Block All LAN (Outbound, No Exceptions)"}
+		}
+		if zp.OutboundInternet == model.ZoneBlockAll && netClass == "Internet" {
+			return model.VerdictResult{Allow: false, Weight: WeightBlocklist + 100, ReasonLabel: "Block All Internet (Outbound, No Exceptions)"}
 		}
 	}
 
@@ -342,12 +372,23 @@ func Evaluate(cfg model.ServerConfig, ctx model.PacketContext, nowUtc time.Time)
 		return model.VerdictResult{Allow: false, Weight: WeightFallback, ReasonLabel: "Mode: LAN Only (Block Internet)"}
 	}
 
-	if cfg.AllowLocalSubnet && (ClassifyNetwork(ctx.RemoteIP) == "Local" || ClassifyNetwork(ctx.RemoteIP) == "Loopback") {
-		return model.VerdictResult{Allow: true, Weight: WeightModeDefault, ReasonLabel: "Allow Local Subnet"}
+	if netClass == "Loopback" {
+		return model.VerdictResult{Allow: true, Weight: WeightModeDefault, ReasonLabel: "Allow Loopback"}
 	}
-
-	if cfg.Mode == model.ModeAllowOutgoing && ctx.Direction == model.DirOut {
-		return model.VerdictResult{Allow: true, Weight: WeightModeDefault, ReasonLabel: "Mode: Allow Outgoing"}
+	if ctx.Direction == model.DirIn {
+		if netClass == "Local" && zp.InboundLan == model.ZoneAllowAll {
+			return model.VerdictResult{Allow: true, Weight: WeightModeDefault, ReasonLabel: "Allow LAN (Inbound)"}
+		}
+		if netClass == "Internet" && zp.InboundInternet == model.ZoneAllowAll {
+			return model.VerdictResult{Allow: true, Weight: WeightModeDefault, ReasonLabel: "Allow Internet (Inbound)"}
+		}
+	} else if ctx.Direction == model.DirOut {
+		if netClass == "Local" && zp.OutboundLan == model.ZoneAllowAll {
+			return model.VerdictResult{Allow: true, Weight: WeightModeDefault, ReasonLabel: "Allow LAN (Outbound)"}
+		}
+		if netClass == "Internet" && zp.OutboundInternet == model.ZoneAllowAll {
+			return model.VerdictResult{Allow: true, Weight: WeightModeDefault, ReasonLabel: "Allow Internet (Outbound)"}
+		}
 	}
 
 	if ctx.IsForwarded && ctx.Direction == model.DirOut && cfg.Mode != model.ModeBlockAll && cfg.Mode != model.ModeLanOnly {

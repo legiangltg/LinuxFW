@@ -7,8 +7,159 @@ using System.Windows.Forms;
 
 namespace LinuxFWController
 {
+    internal static class DockerPortPolicyHelper
+    {
+        internal static string DescribeDockerPortState(LinuxFwServerConfig cfg, int port, string proto, out bool isBlocked, out bool isAllowed)
+        {
+            isBlocked = false; isAllowed = false;
+            if (cfg.Blocklists.EnableBlocklists && cfg.Blocklists.EnablePortBlocklist && LinuxRuleDiagnostics.MatchesPortSpec(port, cfg.Blocklists.CustomBlockedPorts ?? ""))
+            {
+                isBlocked = true;
+                return "Blocked (Blocklist)";
+            }
+            bool hasAllow = false, hasBlock = false, lanOnly = false;
+            string specificAllow = string.Empty, specificBlock = string.Empty;
+            foreach (var ex in cfg.AppExceptions)
+            {
+                if (ex.Disabled || ex.SubjectKind != "Global" || ex.PolicyKind != "RuleList" || ex.Rules == null) continue;
+                foreach (var gr in ex.Rules)
+                {
+                    if (gr.Disabled || (gr.Direction != "In" && gr.Direction != "InOut")) continue;
+                    if (!string.Equals(gr.Protocol, "any", StringComparison.OrdinalIgnoreCase) && !string.Equals(gr.Protocol, "tcpudp", StringComparison.OrdinalIgnoreCase) && !string.Equals(gr.Protocol, proto, StringComparison.OrdinalIgnoreCase)) continue;
+                    if (!LinuxRuleDiagnostics.MatchesPortSpec(port, gr.LocalPorts ?? "")) continue;
+                    string rem = (gr.RemoteAddresses ?? string.Empty).Trim();
+                    bool isWild = string.IsNullOrEmpty(rem) || rem == "*" || string.Equals(rem, "any", StringComparison.OrdinalIgnoreCase);
+                    if (string.Equals(gr.Action, "Block", StringComparison.OrdinalIgnoreCase))
+                    {
+                        if (isWild) hasBlock = true;
+                        else specificBlock = string.IsNullOrEmpty(specificBlock) ? rem : $"{specificBlock}, {rem}";
+                    }
+                    else if (string.Equals(gr.Action, "Allow", StringComparison.OrdinalIgnoreCase))
+                    {
+                        hasAllow = true;
+                        if (string.Equals(rem, "LocalSubnet", StringComparison.OrdinalIgnoreCase)) lanOnly = true;
+                        else if (!isWild)
+                            specificAllow = string.IsNullOrEmpty(specificAllow) ? rem : $"{specificAllow}, {rem}";
+                    }
+                }
+            }
+            string blkSuffix = string.IsNullOrEmpty(specificBlock) ? "" : $" | Block IP: {specificBlock}";
+            if (!string.IsNullOrEmpty(specificAllow)) { isAllowed = true; if (!string.IsNullOrEmpty(specificBlock)) isBlocked = true; return (hasBlock ? $"Only IP: {specificAllow}" : $"Allow IP: {specificAllow}") + blkSuffix; }
+            if (hasBlock && lanOnly) { isAllowed = true; if (!string.IsNullOrEmpty(specificBlock)) isBlocked = true; return "LAN Only (Block Internet)" + blkSuffix; }
+            if (hasBlock) { isBlocked = true; return "Blocked (Rule)"; }
+            if (hasAllow) { isAllowed = true; if (!string.IsNullOrEmpty(specificBlock)) isBlocked = true; return "Allowed (Rule)" + blkSuffix; }
+            if (!string.IsNullOrEmpty(specificBlock)) { isBlocked = true; return $"Block IP: {specificBlock}"; }
+            return cfg.AllowLocalSubnet ? "LAN Only / Net Blocked" : "Blocked by Default (Normal)";
+        }
+
+        internal static bool TryNormalizeIpOrCidrList(string raw, out string normalized)
+        {
+            normalized = string.Empty;
+            var list = new List<string>();
+            foreach (string tok in (raw ?? string.Empty).Split(new[] { ',', ';', ' ', '\r', '\n' }, StringSplitOptions.RemoveEmptyEntries))
+            {
+                string t = tok.Trim();
+                int slash = t.IndexOf('/');
+                if (slash > 0)
+                {
+                    if (!System.Net.IPAddress.TryParse(t.Substring(0, slash), out _) || !int.TryParse(t.Substring(slash + 1), out int bits) || bits < 0 || bits > 128)
+                        return false;
+                    list.Add(t);
+                }
+                else
+                {
+                    if (!System.Net.IPAddress.TryParse(t, out _))
+                        return false;
+                    list.Add(t);
+                }
+            }
+            normalized = string.Join(",", list.Distinct(StringComparer.OrdinalIgnoreCase));
+            return list.Count > 0;
+        }
+
+        internal static void ApplyDockerPortPolicyToConfig(LinuxFwServerConfig cfg, DockerPortBinding d, string policy, string nativeBackend, string? specificIps = null)
+        {
+            string pStr = d.HostPort.ToString();
+            bool preserveExisting = policy == "AddAllowIps" || policy == "BlockIps";
+            if (!preserveExisting)
+            {
+                foreach (var ex in cfg.AppExceptions)
+                {
+                    if (ex.SubjectKind == "Global" && ex.PolicyKind == "RuleList" && ex.Rules != null)
+                        ex.Rules.RemoveAll(r => (r.Direction == "In" || r.Direction == "InOut") && string.Equals((r.LocalPorts ?? "").Trim(), pStr, StringComparison.Ordinal));
+                }
+            }
+            if (!string.IsNullOrEmpty(cfg.Blocklists.CustomBlockedPorts))
+            {
+                var kept = cfg.Blocklists.CustomBlockedPorts.Split(',').Select(x => x.Trim()).Where(x => !string.Equals(x, pStr, StringComparison.Ordinal));
+                cfg.Blocklists.CustomBlockedPorts = string.Join(",", kept);
+            }
+
+            if (policy == "AllowAll")
+            {
+                PortRuleHelper.ApplyEdit(cfg, null, new PortRuleEditModel
+                {
+                    Action = "Allow", SubjectKind = "Global", Target = "*", Direction = "In", Protocol = d.Protocol,
+                    LocalPorts = pStr, RemoteAddresses = "*", NativeBackend = nativeBackend, Name = $"Docker: {d.ContainerName}"
+                });
+            }
+            else if (policy == "LanOnly")
+            {
+                PortRuleHelper.ApplyEdit(cfg, null, new PortRuleEditModel
+                {
+                    Action = "Allow", SubjectKind = "Global", Target = "*", Direction = "In", Protocol = d.Protocol,
+                    LocalPorts = pStr, RemoteAddresses = "LocalSubnet", Name = $"Docker LAN: {d.ContainerName}"
+                });
+                PortRuleHelper.ApplyEdit(cfg, null, new PortRuleEditModel
+                {
+                    Action = "Block", SubjectKind = "Global", Target = "*", Direction = "In", Protocol = d.Protocol,
+                    LocalPorts = pStr, RemoteAddresses = "*", NativeBackend = nativeBackend, Name = $"Docker NetBlock: {d.ContainerName}"
+                });
+            }
+            else if (policy == "SpecificIps" && !string.IsNullOrWhiteSpace(specificIps))
+            {
+                PortRuleHelper.ApplyEdit(cfg, null, new PortRuleEditModel
+                {
+                    Action = "Allow", SubjectKind = "Global", Target = "*", Direction = "In", Protocol = d.Protocol,
+                    LocalPorts = pStr, RemoteAddresses = specificIps!.Trim(), NativeBackend = nativeBackend, Name = $"Docker IP Allow: {d.ContainerName}"
+                });
+                PortRuleHelper.ApplyEdit(cfg, null, new PortRuleEditModel
+                {
+                    Action = "Block", SubjectKind = "Global", Target = "*", Direction = "In", Protocol = d.Protocol,
+                    LocalPorts = pStr, RemoteAddresses = "*", NativeBackend = nativeBackend, Name = $"Docker Others Block: {d.ContainerName}"
+                });
+            }
+            else if (policy == "AddAllowIps" && !string.IsNullOrWhiteSpace(specificIps))
+            {
+                PortRuleHelper.ApplyEdit(cfg, null, new PortRuleEditModel
+                {
+                    Action = "Allow", SubjectKind = "Global", Target = "*", Direction = "In", Protocol = d.Protocol,
+                    LocalPorts = pStr, RemoteAddresses = specificIps!.Trim(), NativeBackend = nativeBackend, Name = $"Docker IP Allow: {d.ContainerName}"
+                });
+            }
+            else if (policy == "BlockIps" && !string.IsNullOrWhiteSpace(specificIps))
+            {
+                PortRuleHelper.ApplyEdit(cfg, null, new PortRuleEditModel
+                {
+                    Action = "Block", SubjectKind = "Global", Target = "*", Direction = "In", Protocol = d.Protocol,
+                    LocalPorts = pStr, RemoteAddresses = specificIps!.Trim(), NativeBackend = nativeBackend, Name = $"Docker IP Block: {d.ContainerName}"
+                });
+            }
+            else if (policy == "Block")
+            {
+                PortRuleHelper.ApplyEdit(cfg, null, new PortRuleEditModel
+                {
+                    Action = "Block", SubjectKind = "Global", Target = "*", Direction = "In", Protocol = d.Protocol,
+                    LocalPorts = pStr, RemoteAddresses = "*", NativeBackend = nativeBackend, Name = $"Docker Block: {d.ContainerName}"
+                });
+            }
+        }
+    }
+
     internal sealed class LinuxFwManagerForm : Form
     {
+        internal const int TabApps = 0, TabPorts = 1, TabIpInternet = 2, TabLan = 3, TabDomains = 4, TabDocker = 5, TabInterfaces = 6, TabKernel = 7;
+
         private readonly MainForm HostCtrl;
         private readonly AppConfig Config;
         private readonly SshLinuxFwClient Ssh;
@@ -16,8 +167,8 @@ namespace LinuxFWController
         private readonly ComboBox cmbDirFilter;
         private readonly Label lblStatus;
         private readonly TabControl tabs;
-        private readonly TabPage tpApps, tpPorts, tpIps, tpDom, tpDocker, tpIf, tpSys;
-        private readonly ListView lvApps, lvPorts, lvIps, lvDomains, lvDocker, lvIfaces, lvKernel;
+        private readonly TabPage tpApps, tpPorts, tpIps, tpLan, tpDom, tpDocker, tpIf, tpSys;
+        private readonly ListView lvApps, lvPorts, lvIps, lvLan, lvDomains, lvDocker, lvIfaces, lvKernel;
         private readonly Label lblDomainStats;
         private readonly bool IsDark;
 
@@ -84,7 +235,8 @@ namespace LinuxFWController
                 {
                     if (lvApps.Focused && lvApps.SelectedItems.Count > 0) { e.Handled = true; await DeleteSelectedAppsAsync(); }
                     else if (lvPorts.Focused && lvPorts.SelectedItems.Count > 0) { e.Handled = true; await RemoveBlockedPortAsync(); }
-                    else if (lvIps.Focused && lvIps.SelectedItems.Count > 0) { e.Handled = true; await DeleteSelectedIpsAsync(); }
+                    else if (lvIps.Focused && lvIps.SelectedItems.Count > 0) { e.Handled = true; await DeleteSelectedIpsAsync(lvIps); }
+                    else if (lvLan.Focused && lvLan.SelectedItems.Count > 0) { e.Handled = true; await DeleteSelectedIpsAsync(lvLan); }
                     else if (lvDomains.Focused && lvDomains.SelectedIndices.Count > 0) { e.Handled = true; await RemoveSelectedDomainsAsync(); }
                 }
             };
@@ -181,36 +333,64 @@ namespace LinuxFWController
                 MakeBtn(Utils.T("Import UFW / FWD", "Nhập từ UFW / FWD"), AppIcons.RefreshBitmap, AsyncAct(ImportNativeAsync))
             }));
 
-            // Tab 3: IP / CIDR & LAN Rules
-            tpIps = new TabPage(Utils.T("IP / LAN Rules", "IP / Mạng LAN"));
+            // Tab 3: IP Internet (Public / GeoIP — strictly separate from LAN)
+            tpIps = new TabPage(Utils.T("IP Internet (WAN / GeoIP)", "IP Internet (Public / GeoIP)"));
             lvIps = MakeLv(c => c == 0 ? SortColumnKind.IpAddress : SortColumnKind.Text);
-            lvIps.Columns.Add(Utils.T("IP / Subnet", "IP / Dải mạng"), 200);
+            lvIps.Columns.Add(Utils.T("Public IP / CIDR", "IP Internet / Dải mạng"), 200);
             lvIps.Columns.Add(Utils.T("⬇ Inbound (IN)", "⬇ Chiều Vào (IN)"), 145);
             lvIps.Columns.Add(Utils.T("⬆ Outbound (OUT)", "⬆ Chiều Ra (OUT)"), 145);
             lvIps.Columns.Add(Utils.T("Proto & Ports", "Giao thức & Cổng"), 175);
             lvIps.Columns.Add(Utils.T("Note", "Ghi chú"), 290);
-            lvIps.DoubleClick += AsyncAct(EditSelectedIpRuleAsync);
+            lvIps.DoubleClick += AsyncAct(() => EditSelectedIpRuleAsync(lvIps));
             var ctxIps = new ContextMenuStrip();
-            ctxIps.Items.Add(Utils.T("Edit Rule...", "Sửa quy tắc..."), AppIcons.EditBitmap, AsyncAct(EditSelectedIpRuleAsync));
-            ctxIps.Items.Add(Utils.T("Enable / Disable", "Bật / Tắt quy tắc"), null, AsyncAct(ToggleIpRuleEnabledAsync));
+            ctxIps.Items.Add(Utils.T("Edit Rule...", "Sửa quy tắc..."), AppIcons.EditBitmap, AsyncAct(() => EditSelectedIpRuleAsync(lvIps)));
+            ctxIps.Items.Add(Utils.T("Enable / Disable", "Bật / Tắt quy tắc"), null, AsyncAct(() => ToggleIpRuleEnabledAsync(lvIps)));
             ctxIps.Items.Add(new ToolStripSeparator());
-            ctxIps.Items.Add(Utils.T("Delete Selected", "Xóa quy tắc chọn"), AppIcons.RemoveBitmap, AsyncAct(DeleteSelectedIpsAsync));
+            ctxIps.Items.Add(Utils.T("Delete Selected", "Xóa quy tắc chọn"), AppIcons.RemoveBitmap, AsyncAct(() => DeleteSelectedIpsAsync(lvIps)));
             lvIps.ContextMenuStrip = ctxIps;
             var ctxAddIp = new ContextMenuStrip();
-            ctxAddIp.Items.Add(Utils.T("⬇ Block IP (IN)...", "⬇ Chặn IP Vào (IN)..."), AppIcons.RemoveBitmap, AsyncAct(() => AddLanRuleAsync("Block", "Default")));
-            ctxAddIp.Items.Add(Utils.T("⬇ Allow IP (IN)...", "⬇ Mở IP Vào (IN)..."), AppIcons.AddBitmap, AsyncAct(() => AddLanRuleAsync("Allow", "Default")));
-            ctxAddIp.Items.Add(Utils.T("⬆ Block IP (OUT)...", "⬆ Chặn IP Ra (OUT)..."), AppIcons.RemoveBitmap, AsyncAct(() => AddLanRuleAsync("Default", "Block")));
-            ctxAddIp.Items.Add(Utils.T("⬆ Allow IP (OUT)...", "⬆ Mở IP Ra (OUT)..."), AppIcons.AddBitmap, AsyncAct(() => AddLanRuleAsync("Default", "Allow")));
+            ctxAddIp.Items.Add(Utils.T("⬇ Block Internet IP (IN)...", "⬇ Chặn IP Internet Vào (IN)..."), AppIcons.RemoveBitmap, AsyncAct(() => AddLanRuleAsync("Block", "Default", string.Empty)));
+            ctxAddIp.Items.Add(Utils.T("⬇ Allow Internet IP (IN)...", "⬇ Mở IP Internet Vào (IN)..."), AppIcons.AddBitmap, AsyncAct(() => AddLanRuleAsync("Allow", "Default", string.Empty)));
+            ctxAddIp.Items.Add(Utils.T("⬆ Block Internet IP (OUT)...", "⬆ Chặn IP Internet Ra (OUT)..."), AppIcons.RemoveBitmap, AsyncAct(() => AddLanRuleAsync("Default", "Block", string.Empty)));
+            ctxAddIp.Items.Add(Utils.T("⬆ Allow Internet IP (OUT)...", "⬆ Mở IP Internet Ra (OUT)..."), AppIcons.AddBitmap, AsyncAct(() => AddLanRuleAsync("Default", "Allow", string.Empty)));
             ctxAddIp.Items.Add(new ToolStripSeparator());
             ctxAddIp.Items.Add(Utils.T("Country GeoIP...", "Quốc gia (GeoIP)..."), AppIcons.InfoBitmap, AsyncAct(AddGeoIpCountryAsync));
-            ctxAddIp.Items.Add(Utils.T("Toggle LAN Auto-Allow", "Bật/Tắt Tự mở LAN"), null, AsyncAct(async () => { if (!RequireAgentForFeature("Tự mở mạng LAN", "LAN Auto-Allow")) return; CurrentStatus.Config.AllowLocalSubnet = !CurrentStatus.Config.AllowLocalSubnet; await SaveConfigAsync(); }));
             tpIps.Controls.Add(BuildTab(lvIps, new[]
             {
-                MakeDropBtn(Utils.T("Add IP / GeoIP ▾", "Thêm IP / GeoIP ▾"), AppIcons.AddBitmap, ctxAddIp),
-                MakeBtn(Utils.T("Edit...", "Sửa..."), AppIcons.EditBitmap, AsyncAct(EditSelectedIpRuleAsync)),
-                MakeBtn(Utils.T("On / Off", "Bật / Tắt"), null, AsyncAct(ToggleIpRuleEnabledAsync)),
-                MakeBtn(Utils.T("LAN Network Manager...", "Quản lý Mạng LAN..."), null, AsyncAct(async () => { HostCtrl.ShowLanManager(this); await ReloadAsync(); })),
-                MakeBtn(Utils.T("Delete", "Xóa"), AppIcons.RemoveBitmap, AsyncAct(DeleteSelectedIpsAsync))
+                MakeDropBtn(Utils.T("Add Internet IP / GeoIP ▾", "Thêm IP Internet / GeoIP ▾"), AppIcons.AddBitmap, ctxAddIp),
+                MakeBtn(Utils.T("Edit...", "Sửa..."), AppIcons.EditBitmap, AsyncAct(() => EditSelectedIpRuleAsync(lvIps))),
+                MakeBtn(Utils.T("On / Off", "Bật / Tắt"), null, AsyncAct(() => ToggleIpRuleEnabledAsync(lvIps))),
+                MakeBtn(Utils.T("Delete", "Xóa"), AppIcons.RemoveBitmap, AsyncAct(() => DeleteSelectedIpsAsync(lvIps)))
+            }));
+
+            // Tab 4: LAN Network (Local Subnets, LocalSubnet Rules, Devices & Presets)
+            tpLan = new TabPage(Utils.T("LAN Network", "Mạng LAN"));
+            lvLan = MakeLv(c => c == 0 ? SortColumnKind.IpAddress : SortColumnKind.Text);
+            lvLan.Columns.Add(Utils.T("LAN IP / Subnet", "IP / Dải mạng LAN"), 210);
+            lvLan.Columns.Add(Utils.T("⬇ Inbound (IN)", "⬇ Chiều Vào (IN)"), 145);
+            lvLan.Columns.Add(Utils.T("⬆ Outbound (OUT)", "⬆ Chiều Ra (OUT)"), 145);
+            lvLan.Columns.Add(Utils.T("Proto & Ports", "Giao thức & Cổng"), 170);
+            lvLan.Columns.Add(Utils.T("Note", "Ghi chú"), 290);
+            lvLan.DoubleClick += AsyncAct(() => EditSelectedIpRuleAsync(lvLan));
+            var ctxLan = new ContextMenuStrip();
+            ctxLan.Items.Add(Utils.T("Edit Rule...", "Sửa quy tắc..."), AppIcons.EditBitmap, AsyncAct(() => EditSelectedIpRuleAsync(lvLan)));
+            ctxLan.Items.Add(Utils.T("Enable / Disable", "Bật / Tắt quy tắc"), null, AsyncAct(() => ToggleIpRuleEnabledAsync(lvLan)));
+            ctxLan.Items.Add(new ToolStripSeparator());
+            ctxLan.Items.Add(Utils.T("Delete Selected", "Xóa quy tắc chọn"), AppIcons.RemoveBitmap, AsyncAct(() => DeleteSelectedIpsAsync(lvLan)));
+            lvLan.ContextMenuStrip = ctxLan;
+            var ctxAddLan = new ContextMenuStrip();
+            ctxAddLan.Items.Add(Utils.T("⇅ Allow LAN Subnet (IN & OUT)...", "⇅ Mở dải LAN (Vào & Ra)..."), AppIcons.AddBitmap, AsyncAct(() => AddLanRuleAsync("Allow", "Allow", "LocalSubnet")));
+            ctxAddLan.Items.Add(Utils.T("⬇ Allow LAN IP (IN)...", "⬇ Mở IP LAN Vào (IN)..."), AppIcons.AddBitmap, AsyncAct(() => AddLanRuleAsync("Allow", "Default", "LocalSubnet")));
+            ctxAddLan.Items.Add(Utils.T("⬆ Allow LAN IP (OUT)...", "⬆ Mở IP LAN Ra (OUT)..."), AppIcons.AddBitmap, AsyncAct(() => AddLanRuleAsync("Default", "Allow", "LocalSubnet")));
+            ctxAddLan.Items.Add(Utils.T("Block LAN IP (IN & OUT)...", "Chặn IP LAN (Vào & Ra)..."), AppIcons.RemoveBitmap, AsyncAct(() => AddLanRuleAsync("Block", "Block", "192.168.1.0/24")));
+            tpLan.Controls.Add(BuildTab(lvLan, new[]
+            {
+                MakeDropBtn(Utils.T("Add LAN Rule ▾", "Thêm quy tắc LAN ▾"), AppIcons.AddBitmap, ctxAddLan),
+                MakeBtn(Utils.T("Edit...", "Sửa..."), AppIcons.EditBitmap, AsyncAct(() => EditSelectedIpRuleAsync(lvLan))),
+                MakeBtn(Utils.T("On / Off", "Bật / Tắt"), null, AsyncAct(() => ToggleIpRuleEnabledAsync(lvLan))),
+                MakeBtn(Utils.T("Auto-Allow LAN", "Bật/Tắt Tự mở LAN"), null, AsyncAct(async () => { if (!RequireAgentForFeature("Tự mở mạng LAN", "LAN Auto-Allow")) return; var zp = ZonePolicyHelper.Resolve(CurrentStatus.Config); bool curOpen = zp.InboundLan == ZonePolicyHelper.AllowAll && zp.OutboundLan == ZonePolicyHelper.AllowAll; ZonePolicyHelper.SetBothLanPolicies(CurrentStatus.Config, !curOpen); await SaveConfigAsync(); })),
+                MakeBtn(Utils.T("Scan LAN Devices & Presets...", "Thiết bị LAN, Subnet & Ngoại lệ..."), AppIcons.InfoBitmap, AsyncAct(async () => { HostCtrl.ShowLanManager(this); await ReloadAsync(); })),
+                MakeBtn(Utils.T("Delete", "Xóa"), AppIcons.RemoveBitmap, AsyncAct(() => DeleteSelectedIpsAsync(lvLan)))
             }));
 
             // Tab 4: Domains (Outbound DNS)
@@ -233,7 +413,7 @@ namespace LinuxFWController
             ctxDom.Items.Add(Utils.T("Block Domain (Out)...", "Chặn tên miền (Chiều Ra)..."), AppIcons.RemoveBitmap, AsyncAct(AddBlockedDomainAsync));
             ctxDom.Items.Add(Utils.T("Unblock Selected", "Bỏ chặn tên miền chọn"), AppIcons.AddBitmap, AsyncAct(RemoveSelectedDomainsAsync));
             ctxDom.Items.Add(Utils.T("On/Off Hosts Blocklist", "Bật/Tắt Hosts Blocklist"), null, AsyncAct(ToggleHostsBlocklistAsync));
-            ctxDom.Items.Add(Utils.T("Open Blocklists & URL Editor...", "Mở Trình soạn thảo Blocklists..."), AppIcons.EditBitmap, AsyncAct(async () => { HostCtrl.ShowBlocklists(); await ReloadAsync(); }));
+            ctxDom.Items.Add(Utils.T("Sync URL Feeds Now", "Cập nhật URL Feeds ngay"), AppIcons.RefreshBitmap, AsyncAct(SyncDomainUrlFeedsAsync));
             lvDomains.ContextMenuStrip = ctxDom;
 
             var domPanel = new Panel { Dock = DockStyle.Fill };
@@ -243,7 +423,7 @@ namespace LinuxFWController
                 MakeBtn(Utils.T("Block Domain (Out)...", "Chặn tên miền (Chiều Ra)..."), AppIcons.RemoveBitmap, AsyncAct(AddBlockedDomainAsync)),
                 MakeBtn(Utils.T("Unblock Selected", "Bỏ chặn tên miền chọn"), AppIcons.AddBitmap, AsyncAct(RemoveSelectedDomainsAsync)),
                 MakeBtn(Utils.T("On/Off Hosts Blocklist", "Bật/Tắt Hosts Blocklist"), null, AsyncAct(ToggleHostsBlocklistAsync)),
-                MakeBtn(Utils.T("Full Editor & URL Feeds...", "Trình soạn thảo & URL..."), AppIcons.EditBitmap, AsyncAct(async () => { HostCtrl.ShowBlocklists(); await ReloadAsync(); }))
+                MakeBtn(Utils.T("Sync URL Feeds Now", "Cập nhật URL Feeds ngay"), AppIcons.RefreshBitmap, AsyncAct(SyncDomainUrlFeedsAsync))
             });
             domPanel.Controls.AddRange(new Control[] { lvDomains, lblDomainStats, domBar });
             tpDom.Controls.Add(domPanel);
@@ -259,26 +439,36 @@ namespace LinuxFWController
             lvDocker.Columns.Add(Utils.T("Proto", "Giao thức"), 95);
             lvDocker.Columns.Add(Utils.T("Firewall Policy (⬇IN / ⬆OUT)", "Chính sách (⬇Vào / ⬆Ra)"), 200);
             var ctxDoc = new ContextMenuStrip();
-            ctxDoc.Items.Add(Utils.T("Allow Host Port (Anywhere)", "Mở Cổng Host (Cho phép tất cả)"), AppIcons.AddBitmap, AsyncAct(() => ApplyDockerPortPolicyAsync("AllowAll")));
-            ctxDoc.Items.Add(Utils.T("Allow LAN Only (Block Internet)", "Chỉ cho phép LAN (Chặn Internet)"), null, AsyncAct(() => ApplyDockerPortPolicyAsync("LanOnly")));
-            ctxDoc.Items.Add(Utils.T("Block Host Port (Drop at Prerouting)", "Chặn Cổng Host (Chặn trước Docker NAT)"), AppIcons.RemoveBitmap, AsyncAct(() => ApplyDockerPortPolicyAsync("Block")));
+            ctxDoc.Items.Add(Utils.T("Allow Host Port (Anywhere)", "Mở Cổng Host (Tất cả IP)"), AppIcons.AddBitmap, AsyncAct(() => ApplyDockerPortPolicyAsync("AllowAll")));
+            ctxDoc.Items.Add(Utils.T("Allow LAN Only (Block Internet)", "Cổng Host: Chỉ cho LAN (Chặn Internet)"), null, AsyncAct(() => ApplyDockerPortPolicyAsync("LanOnly")));
+            ctxDoc.Items.Add(Utils.T("Allow Specific IP(s) Only (Block Others)...", "Cổng Host: Chỉ cho phép IP / nhiều IP (chặn IP khác)..."), AppIcons.AddBitmap, AsyncAct(() => ApplyDockerPortPolicyAsync("SpecificIps")));
+            ctxDoc.Items.Add(Utils.T("Allow Additional IP / Multiple IPs...", "Cổng Host: Cho phép thêm IP / nhiều IP..."), AppIcons.AddBitmap, AsyncAct(() => ApplyDockerPortPolicyAsync("AddAllowIps")));
+            ctxDoc.Items.Add(Utils.T("Block Specific IP / Multiple IPs...", "Cổng Host: Chặn IP / nhiều IP..."), AppIcons.RemoveBitmap, AsyncAct(() => ApplyDockerPortPolicyAsync("BlockIps")));
+            ctxDoc.Items.Add(Utils.T("Block Host Port (All IPs)", "Chặn toàn bộ Cổng Host"), AppIcons.RemoveBitmap, AsyncAct(() => ApplyDockerPortPolicyAsync("Block")));
             ctxDoc.Items.Add(new ToolStripSeparator());
-            ctxDoc.Items.Add(Utils.T("Container Outbound: Block Internet (Keep LAN)", "Container Chiều Ra: Chặn Internet (Giữ LAN)"), AppIcons.RemoveBitmap, AsyncAct(() => ApplyDockerContainerPolicyAsync("BlockInternet")));
+            ctxDoc.Items.Add(Utils.T("Container: Allow LAN Only (Block Internet)", "Container: Chỉ cho LAN (Chặn Internet)"), AppIcons.RemoveBitmap, AsyncAct(() => ApplyDockerContainerPolicyAsync("BlockInternet")));
+            ctxDoc.Items.Add(Utils.T("Container: Allow IP / Multiple IPs...", "Container: Cho phép IP / nhiều IP..."), AppIcons.AddBitmap, AsyncAct(() => ApplyDockerContainerPolicyAsync("AllowContainerIps")));
+            ctxDoc.Items.Add(Utils.T("Container: Block IP / Multiple IPs...", "Container: Chặn IP / nhiều IP..."), AppIcons.RemoveBitmap, AsyncAct(() => ApplyDockerContainerPolicyAsync("BlockContainerIps")));
             ctxDoc.Items.Add(Utils.T("Container Isolate: Block All Traffic", "Cô lập Container: Chặn toàn bộ (BlockAll)"), AppIcons.ShieldRedBitmap, AsyncAct(() => ApplyDockerContainerPolicyAsync("BlockAll")));
-            ctxDoc.Items.Add(Utils.T("Container Outbound: Allow All / Clear Rule", "Container Chiều Ra: Mở lại / Xóa luật Container"), AppIcons.AddBitmap, AsyncAct(() => ApplyDockerContainerPolicyAsync("Clear")));
+            ctxDoc.Items.Add(Utils.T("Container: Allow All / Clear Rule", "Container: Mở lại tất cả / Xóa luật"), AppIcons.AddBitmap, AsyncAct(() => ApplyDockerContainerPolicyAsync("Clear")));
             lvDocker.ContextMenuStrip = ctxDoc;
             var ctxDocHost = new ContextMenuStrip();
-            ctxDocHost.Items.Add(Utils.T("Allow Host Port (Anywhere)", "Mở Cổng Host (Tất cả)"), AppIcons.AddBitmap, AsyncAct(() => ApplyDockerPortPolicyAsync("AllowAll")));
-            ctxDocHost.Items.Add(Utils.T("Allow LAN Only (Block Internet)", "Cổng Host: Chỉ LAN"), null, AsyncAct(() => ApplyDockerPortPolicyAsync("LanOnly")));
-            ctxDocHost.Items.Add(Utils.T("Block Host Port (Prerouting)", "Chặn Cổng Host"), AppIcons.RemoveBitmap, AsyncAct(() => ApplyDockerPortPolicyAsync("Block")));
+            ctxDocHost.Items.Add(Utils.T("Allow Host Port (All IPs)", "Mở Cổng Host (Tất cả IP)"), AppIcons.AddBitmap, AsyncAct(() => ApplyDockerPortPolicyAsync("AllowAll")));
+            ctxDocHost.Items.Add(Utils.T("Allow LAN Only (Block Internet)", "Chỉ cho LAN (Chặn Internet)"), null, AsyncAct(() => ApplyDockerPortPolicyAsync("LanOnly")));
+            ctxDocHost.Items.Add(Utils.T("Allow Specific IP(s) Only...", "Chỉ cho phép IP / nhiều IP..."), AppIcons.AddBitmap, AsyncAct(() => ApplyDockerPortPolicyAsync("SpecificIps")));
+            ctxDocHost.Items.Add(Utils.T("Allow Additional IP / Multiple IPs...", "Cho phép thêm IP / nhiều IP..."), AppIcons.AddBitmap, AsyncAct(() => ApplyDockerPortPolicyAsync("AddAllowIps")));
+            ctxDocHost.Items.Add(Utils.T("Block IP / Multiple IPs...", "Chặn IP / nhiều IP..."), AppIcons.RemoveBitmap, AsyncAct(() => ApplyDockerPortPolicyAsync("BlockIps")));
+            ctxDocHost.Items.Add(Utils.T("Block Host Port (All)", "Chặn toàn bộ Cổng Host"), AppIcons.RemoveBitmap, AsyncAct(() => ApplyDockerPortPolicyAsync("Block")));
             var ctxDocOut = new ContextMenuStrip();
-            ctxDocOut.Items.Add(Utils.T("Block Container Net (Keep LAN)", "Chặn Container ra Net (Giữ LAN)"), AppIcons.RemoveBitmap, AsyncAct(() => ApplyDockerContainerPolicyAsync("BlockInternet")));
+            ctxDocOut.Items.Add(Utils.T("LAN Only (Block Internet)", "Chỉ cho LAN (Chặn Internet)"), AppIcons.RemoveBitmap, AsyncAct(() => ApplyDockerContainerPolicyAsync("BlockInternet")));
+            ctxDocOut.Items.Add(Utils.T("Allow IP / Multiple IPs for Container...", "Cho phép IP / nhiều IP (Container)..."), AppIcons.AddBitmap, AsyncAct(() => ApplyDockerContainerPolicyAsync("AllowContainerIps")));
+            ctxDocOut.Items.Add(Utils.T("Block IP / Multiple IPs for Container...", "Chặn IP / nhiều IP (Container)..."), AppIcons.RemoveBitmap, AsyncAct(() => ApplyDockerContainerPolicyAsync("BlockContainerIps")));
             ctxDocOut.Items.Add(Utils.T("Isolate Container (BlockAll)", "Cô lập Container (BlockAll)"), AppIcons.ShieldRedBitmap, AsyncAct(() => ApplyDockerContainerPolicyAsync("BlockAll")));
-            ctxDocOut.Items.Add(Utils.T("Clear Container Rule (Allow)", "Mở Container / Xóa luật"), AppIcons.AddBitmap, AsyncAct(() => ApplyDockerContainerPolicyAsync("Clear")));
+            ctxDocOut.Items.Add(Utils.T("Clear Container Rule (Allow All)", "Mở lại Container / Xóa luật"), AppIcons.AddBitmap, AsyncAct(() => ApplyDockerContainerPolicyAsync("Clear")));
             tpDocker.Controls.Add(BuildTab(lvDocker, new[]
             {
-                MakeDropBtn(Utils.T("Host Port Policy ▾", "Cổng Host ▾"), AppIcons.EditBitmap, ctxDocHost),
-                MakeDropBtn(Utils.T("Container Outbound ▾", "Container Chiều Ra ▾"), AppIcons.EditBitmap, ctxDocOut),
+                MakeDropBtn(Utils.T("Host Port Policy ▾", "Cổng Host (⬇ Vào) ▾"), AppIcons.EditBitmap, ctxDocHost),
+                MakeDropBtn(Utils.T("Container & Bridge ▾", "Container & Bridge ▾"), AppIcons.EditBitmap, ctxDocOut),
                 MakeBtn(Utils.T("Bridge CIDR...", "Luật Subnet Bridge..."), null, AsyncAct(AddDockerBridgeRuleAsync)),
                 MakeBtn(Utils.T("Docker Default Policy...", "Mặc định Docker ra Net..."), null, AsyncAct(CycleDockerDefaultPolicyAsync)),
                 MakeBtn(Utils.T("Refresh", "Làm mới"), AppIcons.RefreshBitmap, AsyncAct(ReloadAsync))
@@ -322,7 +512,7 @@ namespace LinuxFWController
                 MakeBtn(Utils.T("Default Ports Guide...", "Ghi chú cổng mặc định..."), AppIcons.InfoBitmap, (_, _) => ShowDefaultPortsGuide(this, Config, CurrentStatus.Config.ProtectedSshPort))
             }));
 
-            tabs.TabPages.AddRange(new[] { tpApps, tpPorts, tpIps, tpDom, tpDocker, tpIf, tpSys });
+            tabs.TabPages.AddRange(new[] { tpApps, tpPorts, tpIps, tpLan, tpDom, tpDocker, tpIf, tpSys });
             if (initialTab >= 0 && initialTab < tabs.TabPages.Count) tabs.SelectedIndex = initialTab;
 
             var pnlLegend = Utils.CreateLegendStrip(
@@ -349,16 +539,14 @@ namespace LinuxFWController
             var flpBottomLeft = new FlowLayoutPanel { Dock = DockStyle.Fill, WrapContents = false, Margin = new Padding(0), Padding = new Padding(0, 3, 0, 0) };
             var btnDiag = new Button { Text = Utils.T("Diagnostics & nftables...", "Giả lập Rule & nftables..."), AutoSize = true, MinimumSize = new Size(150, 30), Height = 30, Margin = new Padding(0, 0, 6, 0) };
             btnDiag.Click += (_, _) => { using var d = new DiagnosticsForm(Config, Ssh); d.ShowDialog(this); };
-            var btnSnapSync = new Button { Text = Utils.T("Snapshots & Multi-Sync...", "Snapshots & Đồng bộ..."), AutoSize = true, MinimumSize = new Size(150, 30), Height = 30, Margin = new Padding(0, 0, 6, 0) };
+            var btnSnapSync = new Button { Text = Utils.T("Snapshots & Multi-Sync...", "Snapshots & Đồng bộ..."), AutoSize = true, MinimumSize = new Size(150, 30), Height = 30, Margin = new Padding(0) };
             btnSnapSync.Click += AsyncAct(async () =>
             {
                 using var d = new SnapshotsAndSyncForm(CurrentStatus.Config, Config, Ssh);
                 d.ShowDialog(this);
                 if (d.RolledBack && !IsClosingOrDisposed) await ReloadAsync();
             });
-            var btnDefaultPorts = new Button { Text = Utils.T("Default Ports Note...", "Ghi chú cổng mặc định..."), AutoSize = true, MinimumSize = new Size(150, 30), Height = 30, Margin = new Padding(0), Image = AppIcons.InfoBitmap, TextImageRelation = TextImageRelation.ImageBeforeText };
-            btnDefaultPorts.Click += (_, _) => ShowDefaultPortsGuide(this, Config, CurrentStatus.Config.ProtectedSshPort);
-            flpBottomLeft.Controls.AddRange(new Control[] { btnDiag, btnSnapSync, btnDefaultPorts });
+            flpBottomLeft.Controls.AddRange(new Control[] { btnDiag, btnSnapSync });
 
             var flpBottomRight = new FlowLayoutPanel { Dock = DockStyle.Fill, FlowDirection = FlowDirection.RightToLeft, WrapContents = false, Margin = new Padding(0), Padding = new Padding(0, 3, 0, 0) };
             var btnClose = new Button { Text = Utils.T("Close", "Đóng"), DialogResult = DialogResult.OK, Size = new Size(86, 30), Margin = new Padding(0) };
@@ -375,7 +563,7 @@ namespace LinuxFWController
             tlpBottom.Controls.Add(flpBottomRight, 1, 0);
 
             Controls.AddRange(new Control[] { txtSearch, lblStatus, tabs, pnlLegend, tlpBottom });
-            Utils.ApplyTheme(this, cfg, lvApps, lvPorts, lvIps, lvDomains, lvDocker, lvIfaces, lvKernel);
+            Utils.ApplyTheme(this, cfg, lvApps, lvPorts, lvIps, lvLan, lvDomains, lvDocker, lvIfaces, lvKernel);
             _ = ReloadAsync();
         }
 
@@ -604,49 +792,8 @@ namespace LinuxFWController
             lvPorts.EndUpdate();
             RestoreTopIndex(lvPorts, portTop);
 
-            int ipTop = CaptureTopIndex(lvIps);
-            lvIps.BeginUpdate(); lvIps.Items.Clear();
-            if (cfg.AllowLocalSubnet && MatchesDirFilter(true, true))
-                lvIps.Items.Add(new ListViewItem(new[] { "LocalSubnet (LAN)", "Allow", "Allow", "any", "Global LAN Auto-Allow" }));
-            foreach (var lr in cfg.LanRules)
-            {
-                bool aIn = !string.Equals(lr.InboundAction, "Default", StringComparison.OrdinalIgnoreCase);
-                bool aOut = !string.Equals(lr.OutboundAction, "Default", StringComparison.OrdinalIgnoreCase);
-                if (!MatchesDirFilter(aIn || !aOut, aOut || !aIn)) continue;
-                string inCol = string.IsNullOrEmpty(lr.InboundPorts) ? lr.InboundAction : $"{lr.InboundAction} :{lr.InboundPorts}";
-                string outCol = string.IsNullOrEmpty(lr.OutboundPorts) ? lr.OutboundAction : $"{lr.OutboundAction} :{lr.OutboundPorts}";
-                string noteCol = lr.Enabled ? (lr.Note ?? "") : $"Disabled {lr.Note}".Trim();
-                if (q.Length > 0 && lr.Address.IndexOf(q, StringComparison.OrdinalIgnoreCase) < 0 && inCol.IndexOf(q, StringComparison.OrdinalIgnoreCase) < 0 && outCol.IndexOf(q, StringComparison.OrdinalIgnoreCase) < 0 && noteCol.IndexOf(q, StringComparison.OrdinalIgnoreCase) < 0)
-                    continue;
-                var li = new ListViewItem(new[] { lr.Address, inCol, outCol, lr.Protocol, noteCol }) { Tag = lr };
-                if (!lr.Enabled) li.BackColor = grayBg;
-                else if (lr.InboundAction == "Block" || lr.OutboundAction == "Block") li.BackColor = redBg;
-                lvIps.Items.Add(li);
-            }
-            foreach (var ex in cfg.AppExceptions)
-            {
-                if (ex.PolicyKind != "RuleList" || ex.Rules == null) continue;
-                foreach (var gr in ex.Rules)
-                {
-                    if (string.IsNullOrEmpty(gr.RemoteAddresses)) continue;
-                    bool rIn = !string.Equals(gr.Direction, "Out", StringComparison.OrdinalIgnoreCase);
-                    bool rOut = !string.Equals(gr.Direction, "In", StringComparison.OrdinalIgnoreCase);
-                    if (!MatchesDirFilter(rIn, rOut)) continue;
-                    string pt = !string.IsNullOrEmpty(gr.LocalPorts) ? gr.LocalPorts! : (!string.IsNullOrEmpty(gr.RemotePorts) ? gr.RemotePorts! : "*");
-                    bool isDis = ex.Disabled || gr.Disabled;
-                    string noteCol = $"{(isDis ? "Disabled " : "")}{(ex.SubjectKind == "Global" ? "Global" : ex.Target)} {gr.Name}".Trim();
-                    string inCol = rIn ? $"{gr.Action} :{pt}" : "-";
-                    string outCol = rOut ? $"{gr.Action} :{pt}" : "-";
-                    if (q.Length > 0 && gr.RemoteAddresses!.IndexOf(q, StringComparison.OrdinalIgnoreCase) < 0 && noteCol.IndexOf(q, StringComparison.OrdinalIgnoreCase) < 0 && pt.IndexOf(q, StringComparison.OrdinalIgnoreCase) < 0)
-                        continue;
-                    var li = new ListViewItem(new[] { gr.RemoteAddresses!, inCol, outCol, gr.Protocol, noteCol }) { Tag = ("APP_GR_IP", ex.Id, gr.Id) };
-                    if (isDis) li.BackColor = grayBg;
-                    else if (string.Equals(gr.Action, "Block", StringComparison.OrdinalIgnoreCase)) li.BackColor = redBg;
-                    lvIps.Items.Add(li);
-                }
-            }
-            lvIps.EndUpdate();
-            RestoreTopIndex(lvIps, ipTop);
+            PopulateIpOrLanListView(lvIps, wantLan: false, cfg, q, redBg, grayBg);
+            PopulateIpOrLanListView(lvLan, wantLan: true, cfg, q, redBg, grayBg);
 
             lvIfaces.BeginUpdate(); lvIfaces.Items.Clear();
             var blk = new HashSet<string>(cfg.BlockedInterfaces ?? new List<string>(), StringComparer.OrdinalIgnoreCase);
@@ -698,8 +845,79 @@ namespace LinuxFWController
             RenderDomains();
             tpApps.Text = $"{Utils.T("Applications & Services", "Ứng dụng & Dịch vụ")} ({lvApps.Items.Count})";
             tpPorts.Text = $"{Utils.T("Ports", "Cổng (Ports)")} ({lvPorts.Items.Count})";
-            tpIps.Text = $"{Utils.T("IP / LAN Rules", "IP / Mạng LAN")} ({lvIps.Items.Count})";
+            tpIps.Text = $"{Utils.T("IP Internet", "IP Internet")} ({lvIps.Items.Count})";
+            tpLan.Text = $"{Utils.T("LAN Network", "Mạng LAN")} ({lvLan.Items.Count})";
             tpIf.Text = $"{Utils.T("Network Interfaces", "Card mạng")} ({lvIfaces.Items.Count})";
+        }
+
+        private void PopulateIpOrLanListView(ListView targetLv, bool wantLan, LinuxFwServerConfig cfg, string q, Color redBg, Color grayBg)
+        {
+            int topIdx = CaptureTopIndex(targetLv);
+            targetLv.BeginUpdate();
+            targetLv.Items.Clear();
+
+            if (wantLan && MatchesDirFilter(true, true))
+            {
+                var zp = ZonePolicyHelper.Resolve(cfg);
+                string inDesc = ZonePolicyHelper.FormatShortVi(zp.InboundLan, true);
+                string outDesc = ZonePolicyHelper.FormatShortVi(zp.OutboundLan, false);
+                bool anyBlockAll = zp.InboundLan == ZonePolicyHelper.BlockAll || zp.OutboundLan == ZonePolicyHelper.BlockAll;
+                var autoItem = new ListViewItem(new[]
+                {
+                    "LocalSubnet (LAN)",
+                    inDesc,
+                    outDesc,
+                    "any",
+                    anyBlockAll ? Utils.T("BlockAll LAN (No Exceptions) overrides Allow LAN rules", "Chặn toàn bộ LAN (Không ngoại lệ) đang ghi đè luật LAN") : "Directional LAN Policy"
+                });
+                if (anyBlockAll) autoItem.BackColor = redBg;
+                else if (zp.InboundLan != ZonePolicyHelper.AllowAll && zp.OutboundLan != ZonePolicyHelper.AllowAll) autoItem.BackColor = grayBg;
+                targetLv.Items.Add(autoItem);
+            }
+
+            foreach (var lr in cfg.LanRules)
+            {
+                if (Utils.IsLanAddressSpec(lr.Address) != wantLan) continue;
+                bool aIn = !string.Equals(lr.InboundAction, "Default", StringComparison.OrdinalIgnoreCase);
+                bool aOut = !string.Equals(lr.OutboundAction, "Default", StringComparison.OrdinalIgnoreCase);
+                if (!MatchesDirFilter(aIn || !aOut, aOut || !aIn)) continue;
+                string inCol = string.IsNullOrEmpty(lr.InboundPorts) ? lr.InboundAction : $"{lr.InboundAction} :{lr.InboundPorts}";
+                string outCol = string.IsNullOrEmpty(lr.OutboundPorts) ? lr.OutboundAction : $"{lr.OutboundAction} :{lr.OutboundPorts}";
+                string noteCol = lr.Enabled ? (lr.Note ?? "") : $"Disabled {lr.Note}".Trim();
+                if (q.Length > 0 && lr.Address.IndexOf(q, StringComparison.OrdinalIgnoreCase) < 0 && inCol.IndexOf(q, StringComparison.OrdinalIgnoreCase) < 0 && outCol.IndexOf(q, StringComparison.OrdinalIgnoreCase) < 0 && noteCol.IndexOf(q, StringComparison.OrdinalIgnoreCase) < 0)
+                    continue;
+                var li = new ListViewItem(new[] { lr.Address, inCol, outCol, lr.Protocol, noteCol }) { Tag = lr };
+                if (!lr.Enabled) li.BackColor = grayBg;
+                else if (lr.InboundAction == "Block" || lr.OutboundAction == "Block") li.BackColor = redBg;
+                targetLv.Items.Add(li);
+            }
+
+            foreach (var ex in cfg.AppExceptions)
+            {
+                if (ex.PolicyKind != "RuleList" || ex.Rules == null) continue;
+                foreach (var gr in ex.Rules)
+                {
+                    if (string.IsNullOrEmpty(gr.RemoteAddresses)) continue;
+                    if (Utils.IsLanAddressSpec(gr.RemoteAddresses) != wantLan) continue;
+                    bool rIn = !string.Equals(gr.Direction, "Out", StringComparison.OrdinalIgnoreCase);
+                    bool rOut = !string.Equals(gr.Direction, "In", StringComparison.OrdinalIgnoreCase);
+                    if (!MatchesDirFilter(rIn, rOut)) continue;
+                    string pt = !string.IsNullOrEmpty(gr.LocalPorts) ? gr.LocalPorts! : (!string.IsNullOrEmpty(gr.RemotePorts) ? gr.RemotePorts! : "*");
+                    bool isDis = ex.Disabled || gr.Disabled;
+                    string noteCol = $"{(isDis ? "Disabled " : "")}{(ex.SubjectKind == "Global" ? "Global" : ex.Target)} {gr.Name}".Trim();
+                    string inCol = rIn ? $"{gr.Action} :{pt}" : "-";
+                    string outCol = rOut ? $"{gr.Action} :{pt}" : "-";
+                    if (q.Length > 0 && gr.RemoteAddresses!.IndexOf(q, StringComparison.OrdinalIgnoreCase) < 0 && noteCol.IndexOf(q, StringComparison.OrdinalIgnoreCase) < 0 && pt.IndexOf(q, StringComparison.OrdinalIgnoreCase) < 0)
+                        continue;
+                    var li = new ListViewItem(new[] { gr.RemoteAddresses!, inCol, outCol, gr.Protocol, noteCol }) { Tag = ("APP_GR_IP", ex.Id, gr.Id) };
+                    if (isDis) li.BackColor = grayBg;
+                    else if (string.Equals(gr.Action, "Block", StringComparison.OrdinalIgnoreCase)) li.BackColor = redBg;
+                    targetLv.Items.Add(li);
+                }
+            }
+
+            targetLv.EndUpdate();
+            RestoreTopIndex(targetLv, topIdx);
         }
 
         private void RenderDocker()
@@ -724,12 +942,13 @@ namespace LinuxFWController
                     continue;
 
                 bool isBlocked = false, isAllowed = false;
-                string fwState = d.HostPort <= 0 ? "-" : DescribeDockerPortState(cfg, d.HostPort, d.Protocol, out isBlocked, out isAllowed);
+                string fwState = d.HostPort <= 0 ? "-" : DockerPortPolicyHelper.DescribeDockerPortState(cfg, d.HostPort, d.Protocol, out isBlocked, out isAllowed);
                 var docRule = FindMatchingDockerRule(cfg, d.ContainerName, d.ContainerIP);
                 if (docRule != null && docRule.Enabled)
                 {
-                    fwState = d.HostPort <= 0 ? $"Out: {docRule.OutboundPolicy}" : $"{fwState} | Out: {docRule.OutboundPolicy}";
-                    if (docRule.OutboundPolicy == "BlockAll" || docRule.OutboundPolicy == "BlockInternet")
+                    string cDesc = FormatDockerRuleSummary(docRule);
+                    fwState = d.HostPort <= 0 ? cDesc : $"{fwState} | {cDesc}";
+                    if (docRule.OutboundPolicy == "BlockAll" || docRule.OutboundPolicy == "BlockInternet" || !string.IsNullOrWhiteSpace(docRule.BlockRemoteIps))
                         isBlocked = true;
                 }
                 var li = new ListViewItem(new[] { d.ContainerName, d.Image, netTxt, d.Status, portTxt, protoTxt, fwState }) { Tag = d };
@@ -747,10 +966,10 @@ namespace LinuxFWController
                 var li = new ListViewItem(new[]
                 {
                     dr.ContainerName, "(Bridge / Subnet Rule)", $"{dr.NetworkName} ({dr.Address})".Trim(),
-                    dr.Enabled ? "Rule Active" : "Disabled", "-", "any", $"Out: {dr.OutboundPolicy}"
+                    dr.Enabled ? "Rule Active" : "Disabled", "-", "any", FormatDockerRuleSummary(dr)
                 }) { Tag = dr };
                 if (!dr.Enabled) li.BackColor = grayBg;
-                else if (dr.OutboundPolicy == "BlockAll" || dr.OutboundPolicy == "BlockInternet") li.BackColor = redBg;
+                else if (dr.OutboundPolicy == "BlockAll" || dr.OutboundPolicy == "BlockInternet" || !string.IsNullOrWhiteSpace(dr.BlockRemoteIps)) li.BackColor = redBg;
                 lvDocker.Items.Add(li);
             }
             lvDocker.EndUpdate();
@@ -781,10 +1000,38 @@ namespace LinuxFWController
             return false;
         }
 
+        private static string FormatDockerRuleSummary(DockerContainerRule dr)
+        {
+            var parts = new List<string> { dr.OutboundPolicy == "BlockInternet" ? "LAN Only" : $"Out:{dr.OutboundPolicy}" };
+            if (!string.IsNullOrWhiteSpace(dr.AllowRemoteIps)) parts.Add($"AllowIP:{dr.AllowRemoteIps}");
+            if (!string.IsNullOrWhiteSpace(dr.BlockRemoteIps)) parts.Add($"BlockIP:{dr.BlockRemoteIps}");
+            return string.Join(" | ", parts);
+        }
+
         private async Task ApplyDockerContainerPolicyAsync(string policy)
         {
-            if (!RequireAgentForFeature("Kiểm soát Container ra Internet / Cô lập", "Container Outbound / Isolation")) return;
+            if (!RequireAgentForFeature("Kiểm soát Container ra Internet / IP / Cô lập", "Container Outbound / IP / Isolation")) return;
             if (lvDocker.SelectedItems.Count == 0) return;
+
+            bool isIpListOp = policy == "AllowContainerIps" || policy == "BlockContainerIps";
+            string? ipList = null;
+            if (isIpListOp)
+            {
+                bool isAllow = policy == "AllowContainerIps";
+                string? raw = PromptSimple(
+                    isAllow ? Utils.T("Container: Allow IP / Multiple IPs", "Container: Cho phép IP / nhiều IP") : Utils.T("Container: Block IP / Multiple IPs", "Container: Chặn IP / nhiều IP"),
+                    isAllow
+                        ? Utils.T("Enter remote IP/CIDR(s) to ALLOW for selected container(s) (comma-separated, leave blank to clear):", "Nhập IP hoặc nhiều IP/CIDR (cách nhau dấu phẩy) để CHO PHÉP cho container:")
+                        : Utils.T("Enter remote IP/CIDR(s) to BLOCK for selected container(s) (comma-separated, leave blank to clear):", "Nhập IP hoặc nhiều IP/CIDR (cách nhau dấu phẩy) để CHẶN đối với container:"),
+                    isAllow ? "172.16.10.143" : "45.1.2.3, 10.0.0.50");
+                if (raw == null) return;
+                if (!string.IsNullOrWhiteSpace(raw) && !DockerPortPolicyHelper.TryNormalizeIpOrCidrList(raw, out ipList))
+                {
+                    MessageBox.Show(this, Utils.T("Invalid IP or CIDR list (e.g. 172.16.10.143, 192.168.1.0/24).", "Danh sách IP / CIDR không hợp lệ (vd: 172.16.10.143, 192.168.1.0/24)."), "LinuxFW Controller", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+                    return;
+                }
+            }
+
             var cfg = CurrentStatus.Config;
             bool changed = false;
 
@@ -793,32 +1040,46 @@ namespace LinuxFWController
                 if (li.Tag is DockerContainerRule existingRule)
                 {
                     if (policy == "Clear") cfg.DockerRules.RemoveAll(x => x.Id == existingRule.Id);
+                    else if (policy == "AllowContainerIps") { existingRule.AllowRemoteIps = string.IsNullOrWhiteSpace(ipList) ? null : ipList; existingRule.Enabled = true; }
+                    else if (policy == "BlockContainerIps") { existingRule.BlockRemoteIps = string.IsNullOrWhiteSpace(ipList) ? null : ipList; existingRule.Enabled = true; }
                     else { existingRule.OutboundPolicy = policy; existingRule.Enabled = true; }
                     changed = true;
                     continue;
                 }
                 if (li.Tag is DockerPortBinding d)
                 {
-                    cfg.DockerRules.RemoveAll(x => string.Equals(x.ContainerName, d.ContainerName, StringComparison.OrdinalIgnoreCase));
-                    if (policy != "Clear")
+                    var cur = FindMatchingDockerRule(cfg, d.ContainerName, d.ContainerIP);
+                    if (policy == "Clear")
                     {
-                        string addr = d.ContainerIP;
-                        if (string.IsNullOrWhiteSpace(addr))
-                        {
-                            addr = PromptSimple(Utils.T("Container IP / Bridge CIDR", "Nhập IP Container hoặc Subnet Bridge"),
-                                Utils.T($"Enter IP/CIDR for container '{d.ContainerName}' (e.g. 172.17.0.2):", $"Nhập IP/CIDR của container '{d.ContainerName}' (vd: 172.17.0.2):"), "172.17.0.0/16") ?? "";
-                            if (string.IsNullOrWhiteSpace(addr)) continue;
-                        }
-                        cfg.DockerRules.Add(new DockerContainerRule
+                        cfg.DockerRules.RemoveAll(x => string.Equals(x.ContainerName, d.ContainerName, StringComparison.OrdinalIgnoreCase));
+                        changed = true;
+                        continue;
+                    }
+                    string addr = !string.IsNullOrWhiteSpace(cur?.Address) ? cur!.Address : d.ContainerIP;
+                    if (string.IsNullOrWhiteSpace(addr))
+                    {
+                        addr = PromptSimple(Utils.T("Container IP / Bridge CIDR", "Nhập IP Container hoặc Subnet Bridge"),
+                            Utils.T($"Enter IP/CIDR for container '{d.ContainerName}' (e.g. 172.17.0.2):", $"Nhập IP/CIDR của container '{d.ContainerName}' (vd: 172.17.0.2):"), "172.17.0.0/16") ?? "";
+                        if (string.IsNullOrWhiteSpace(addr)) continue;
+                    }
+                    if (cur == null)
+                    {
+                        cur = new DockerContainerRule
                         {
                             Enabled = true,
                             ContainerName = d.ContainerName,
                             NetworkName = d.NetworkName,
                             Address = addr.Trim(),
-                            OutboundPolicy = policy,
-                            Note = $"Container {policy}"
-                        });
+                            OutboundPolicy = isIpListOp ? (cfg.DockerDefaultOutbound ?? "AllowAll") : policy
+                        };
+                        cfg.DockerRules.Add(cur);
                     }
+                    cur.Enabled = true;
+                    cur.Address = addr.Trim();
+                    if (policy == "AllowContainerIps") cur.AllowRemoteIps = string.IsNullOrWhiteSpace(ipList) ? null : ipList;
+                    else if (policy == "BlockContainerIps") cur.BlockRemoteIps = string.IsNullOrWhiteSpace(ipList) ? null : ipList;
+                    else cur.OutboundPolicy = policy;
+                    cur.Note = FormatDockerRuleSummary(cur);
                     changed = true;
                 }
             }
@@ -875,37 +1136,6 @@ namespace LinuxFWController
                 MessageBox.Show(this, Utils.T($"Docker default outbound policy set to: {next}", $"Đã đổi chính sách mặc định Docker (container chưa có luật riêng) thành: {next}"), "LinuxFW Controller", MessageBoxButtons.OK, MessageBoxIcon.Information);
         }
 
-        private static string DescribeDockerPortState(LinuxFwServerConfig cfg, int port, string proto, out bool isBlocked, out bool isAllowed)
-        {
-            isBlocked = false; isAllowed = false;
-            if (cfg.Blocklists.EnableBlocklists && cfg.Blocklists.EnablePortBlocklist && LinuxRuleDiagnostics.MatchesPortSpec(port, cfg.Blocklists.CustomBlockedPorts ?? ""))
-            {
-                isBlocked = true;
-                return "Blocked (Blocklist)";
-            }
-            bool hasAllow = false, hasBlock = false, lanOnly = false;
-            foreach (var ex in cfg.AppExceptions)
-            {
-                if (ex.Disabled || ex.SubjectKind != "Global" || ex.PolicyKind != "RuleList" || ex.Rules == null) continue;
-                foreach (var gr in ex.Rules)
-                {
-                    if (gr.Disabled || (gr.Direction != "In" && gr.Direction != "InOut")) continue;
-                    if (!string.Equals(gr.Protocol, "any", StringComparison.OrdinalIgnoreCase) && !string.Equals(gr.Protocol, "tcpudp", StringComparison.OrdinalIgnoreCase) && !string.Equals(gr.Protocol, proto, StringComparison.OrdinalIgnoreCase)) continue;
-                    if (!LinuxRuleDiagnostics.MatchesPortSpec(port, gr.LocalPorts ?? "")) continue;
-                    if (string.Equals(gr.Action, "Block", StringComparison.OrdinalIgnoreCase)) hasBlock = true;
-                    else if (string.Equals(gr.Action, "Allow", StringComparison.OrdinalIgnoreCase))
-                    {
-                        hasAllow = true;
-                        if (string.Equals(gr.RemoteAddresses, "LocalSubnet", StringComparison.OrdinalIgnoreCase)) lanOnly = true;
-                    }
-                }
-            }
-            if (hasBlock && lanOnly) { isAllowed = true; return "LAN Only (Block Internet)"; }
-            if (hasBlock) { isBlocked = true; return "Blocked (Rule)"; }
-            if (hasAllow) { isAllowed = true; return "Allowed (Rule)"; }
-            return cfg.AllowLocalSubnet ? "LAN Only / Net Blocked" : "Blocked by Default (Normal)";
-        }
-
         private async Task ApplyDockerPortPolicyAsync(string policy)
         {
             if (lvDocker.SelectedItems.Count == 0) return;
@@ -914,53 +1144,33 @@ namespace LinuxFWController
                 if (li.Tag is DockerPortBinding d && d.HostPort > 0) targets.Add(d);
             if (targets.Count == 0) return;
 
-            var cfg = CurrentStatus.Config;
-            string nb = PortRuleHelper.ResolveDefaultNativeBackend(CurrentStatus);
-            foreach (var d in targets)
+            string? specificIps = null;
+            if (policy == "SpecificIps" || policy == "AddAllowIps" || policy == "BlockIps")
             {
-                string pStr = d.HostPort.ToString();
-                // Remove prior conflicting global rules for this exact port
-                foreach (var ex in cfg.AppExceptions)
+                string portsLabel = string.Join(", ", targets.Select(t => $"{t.HostPort}/{t.Protocol}").Distinct());
+                string title = policy == "BlockIps"
+                    ? Utils.T("Docker Port: Block IP / Multiple IPs", "Docker: Chặn IP / nhiều IP vào Cổng")
+                    : (policy == "AddAllowIps"
+                        ? Utils.T("Docker Port: Allow Additional IP / Multiple IPs", "Docker: Cho phép thêm IP / nhiều IP vào Cổng")
+                        : Utils.T("Docker Port: Allow Specific IP(s) Only", "Docker: Chỉ cho phép IP / nhiều IP vào Cổng"));
+                string prompt = policy == "BlockIps"
+                    ? Utils.T($"Enter IP/CIDR(s) to BLOCK on port {portsLabel} (comma-separated):", $"Nhập IP hoặc nhiều IP/CIDR muốn CHẶN vào cổng {portsLabel} (cách nhau dấu phẩy):")
+                    : (policy == "AddAllowIps"
+                        ? Utils.T($"Enter IP/CIDR(s) to ALLOW on port {portsLabel} (comma-separated):", $"Nhập IP hoặc nhiều IP/CIDR muốn CHO PHÉP thêm vào cổng {portsLabel} (cách nhau dấu phẩy):")
+                        : Utils.T($"Only allow these IP/CIDR(s) to reach port {portsLabel} (all other IPs blocked in prerouting):", $"Nhập IP hoặc nhiều IP/CIDR được phép vào cổng {portsLabel} (mọi IP khác bị chặn trước Docker NAT):"));
+                string? raw = PromptSimple(title, prompt, policy == "BlockIps" ? "45.1.2.3, 45.1.2.4" : "172.16.10.143");
+                if (string.IsNullOrWhiteSpace(raw)) return;
+                if (!DockerPortPolicyHelper.TryNormalizeIpOrCidrList(raw!, out specificIps))
                 {
-                    if (ex.SubjectKind == "Global" && ex.PolicyKind == "RuleList" && ex.Rules != null)
-                        ex.Rules.RemoveAll(r => (r.Direction == "In" || r.Direction == "InOut") && string.Equals((r.LocalPorts ?? "").Trim(), pStr, StringComparison.Ordinal));
-                }
-                if (!string.IsNullOrEmpty(cfg.Blocklists.CustomBlockedPorts))
-                {
-                    var kept = cfg.Blocklists.CustomBlockedPorts.Split(',').Select(x => x.Trim()).Where(x => !string.Equals(x, pStr, StringComparison.Ordinal));
-                    cfg.Blocklists.CustomBlockedPorts = string.Join(",", kept);
-                }
-
-                if (policy == "AllowAll")
-                {
-                    PortRuleHelper.ApplyEdit(cfg, null, new PortRuleEditModel
-                    {
-                        Action = "Allow", SubjectKind = "Global", Target = "*", Direction = "In", Protocol = d.Protocol,
-                        LocalPorts = pStr, RemoteAddresses = "*", NativeBackend = nb, Name = $"Docker: {d.ContainerName}"
-                    });
-                }
-                else if (policy == "LanOnly")
-                {
-                    PortRuleHelper.ApplyEdit(cfg, null, new PortRuleEditModel
-                    {
-                        Action = "Allow", SubjectKind = "Global", Target = "*", Direction = "In", Protocol = d.Protocol,
-                        LocalPorts = pStr, RemoteAddresses = "LocalSubnet", Name = $"Docker LAN: {d.ContainerName}"
-                    });
-                    PortRuleHelper.ApplyEdit(cfg, null, new PortRuleEditModel
-                    {
-                        Action = "Block", SubjectKind = "Global", Target = "*", Direction = "In", Protocol = d.Protocol,
-                        LocalPorts = pStr, RemoteAddresses = "*", NativeBackend = nb, Name = $"Docker NetBlock: {d.ContainerName}"
-                    });
-                }
-                else if (policy == "Block")
-                {
-                    PortRuleHelper.ApplyEdit(cfg, null, new PortRuleEditModel
-                    {
-                        Action = "Block", SubjectKind = "Global", Target = "*", Direction = "In", Protocol = d.Protocol,
-                        LocalPorts = pStr, RemoteAddresses = "*", NativeBackend = nb, Name = $"Docker Block: {d.ContainerName}"
-                    });
+                    MessageBox.Show(this, Utils.T("Invalid IP or CIDR list (example: 172.16.10.143, 192.168.1.0/24).", "Danh sách IP / CIDR không hợp lệ (vd: 172.16.10.143, 192.168.1.0/24)."), "LinuxFW Controller", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+                    return;
                 }
             }
+
+            var cfg = CurrentStatus.Config;
+            string nb = Ssh.IsAgentInstalled ? string.Empty : PortRuleHelper.ResolveDefaultNativeBackend(CurrentStatus);
+            foreach (var d in targets)
+                DockerPortPolicyHelper.ApplyDockerPortPolicyToConfig(cfg, d, policy, nb, specificIps);
             await SaveConfigAsync();
         }
 
@@ -1096,6 +1306,37 @@ namespace LinuxFWController
             CurrentStatus.Config.Blocklists.EnableBlocklists = true;
             CurrentStatus.Config.Blocklists.EnableHostsBlocklist = !CurrentStatus.Config.Blocklists.EnableHostsBlocklist;
             await SaveBlocklistAndHostsAsync();
+        }
+
+        private async Task SyncDomainUrlFeedsAsync()
+        {
+            var enabled = Config.Subscriptions.Where(s => s.Enabled && s.IsDomains && !string.IsNullOrWhiteSpace(s.Url)).ToList();
+            if (enabled.Count == 0)
+            {
+                MessageBox.Show(this, Utils.T("No enabled Domain URL Feeds configured. Add/enable feeds in 'Blocklists & URL Feeds'.", "Chưa có nguồn URL tên miền nào đang bật. Hãy thêm nguồn trong mục 'Soạn Blocklists & URL Feeds'."), "LinuxFW Controller", MessageBoxButtons.OK, MessageBoxIcon.Information);
+                return;
+            }
+            UseWaitCursor = true;
+            int total = 0;
+            try
+            {
+                foreach (var s in enabled)
+                {
+                    string dl = await BlocklistSyncHelper.DownloadTextAsync(s.Url);
+                    HostsRawText = BlocklistSyncHelper.MergeDownloadedHostsText(HostsRawText, dl, s.Name, out int c).Replace("\r\n", "\n");
+                    s.LastUpdatedUtc = DateTime.UtcNow;
+                    s.LastEntryCount = c;
+                    total += c;
+                }
+                AppConfigStore.Save(Config);
+                System.IO.File.WriteAllText(AppPaths.HostsBlocklistCachePath, HostsRawText);
+                CurrentStatus.Config.Blocklists.EnableBlocklists = true;
+                CurrentStatus.Config.Blocklists.EnableHostsBlocklist = true;
+                await SaveBlocklistAndHostsAsync();
+                if (!IsClosingOrDisposed)
+                    MessageBox.Show(this, Utils.T($"Synced {total} domain entry(s) from {enabled.Count} feed(s).", $"Đã cập nhật {total} tên miền từ {enabled.Count} nguồn URL."), "LinuxFW Controller", MessageBoxButtons.OK, MessageBoxIcon.Information);
+            }
+            finally { if (!IsClosingOrDisposed) UseWaitCursor = false; }
         }
 
         private async Task SaveConfigAsync()
@@ -1444,11 +1685,12 @@ namespace LinuxFWController
             await SaveConfigAsync();
         }
 
-        private async Task AddLanRuleAsync(string inAction, string outAction)
+        private async Task AddLanRuleAsync(string inAction, string outAction, string defaultAddr)
         {
             var seed = new LanIpRule
             {
                 Enabled = true,
+                Address = defaultAddr,
                 Protocol = "any",
                 InboundAction = inAction,
                 OutboundAction = outAction,
@@ -1461,10 +1703,10 @@ namespace LinuxFWController
             await SaveConfigAsync();
         }
 
-        private async Task EditSelectedIpRuleAsync()
+        private async Task EditSelectedIpRuleAsync(ListView lv)
         {
-            if (lvIps.SelectedItems.Count != 1) return;
-            object? tag = lvIps.SelectedItems[0].Tag;
+            if (lv.SelectedItems.Count != 1) return;
+            object? tag = lv.SelectedItems[0].Tag;
             if (tag is LanIpRule lr)
             {
                 using var dlg = new LanRuleEditorForm(lr, Config, CurrentStatus);
@@ -1485,11 +1727,11 @@ namespace LinuxFWController
             }
         }
 
-        private async Task ToggleIpRuleEnabledAsync()
+        private async Task ToggleIpRuleEnabledAsync(ListView lv)
         {
-            if (lvIps.SelectedItems.Count == 0) return;
+            if (lv.SelectedItems.Count == 0) return;
             bool changed = false;
-            foreach (ListViewItem li in lvIps.SelectedItems)
+            foreach (ListViewItem li in lv.SelectedItems)
             {
                 if (li.Tag is LanIpRule lr)
                 {
@@ -1505,11 +1747,11 @@ namespace LinuxFWController
             if (changed) await SaveConfigAsync();
         }
 
-        private async Task DeleteSelectedIpsAsync()
+        private async Task DeleteSelectedIpsAsync(ListView lv)
         {
-            if (lvIps.SelectedItems.Count == 0) return;
+            if (lv.SelectedItems.Count == 0) return;
             var ids = new HashSet<string>();
-            foreach (ListViewItem li in lvIps.SelectedItems)
+            foreach (ListViewItem li in lv.SelectedItems)
             {
                 if (li.Tag is LanIpRule lr) ids.Add(lr.Id);
                 else if (li.Tag is ValueTuple<string, string, string> g && g.Item1 == "APP_GR_IP")

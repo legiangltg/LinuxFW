@@ -161,6 +161,21 @@ namespace LinuxFWController
             _ => string.Empty
         };
 
+        internal static bool IsLanAddressSpec(string? addrSpec)
+        {
+            if (string.IsNullOrWhiteSpace(addrSpec)) return false;
+            foreach (string raw in addrSpec.Split(new[] { ',', ';' }, StringSplitOptions.RemoveEmptyEntries))
+            {
+                string tok = raw.Trim();
+                if (tok.Length == 0 || tok == "*") continue;
+                if (tok.Equals("LocalSubnet", StringComparison.OrdinalIgnoreCase) || tok.Equals("LAN", StringComparison.OrdinalIgnoreCase))
+                    return true;
+                if (ClassifyIp(tok) == RemoteNetworkKind.Local)
+                    return true;
+            }
+            return false;
+        }
+
         internal static bool IsIPv6Address(string? addr)
         {
             if (string.IsNullOrWhiteSpace(addr)) return false;

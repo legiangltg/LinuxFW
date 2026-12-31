@@ -33,11 +33,21 @@ func BuildRuleset(cfg model.ServerConfig, queueNum uint16) string {
 		b.WriteString(fmt.Sprintf("  set lfw_rl6_%d { type ipv6_addr; size 16384; flags dynamic,timeout; timeout 2m; }\n", i))
 	}
 
+	zp := cfg.EffectiveZonePolicies()
+
 	// Helper chain evaluated in prerouting BEFORE Docker dstnat (-100)
 	// so Global Block rules & Blocklist ports drop Docker host-mapped ports (e.g. -p 3500:80)
 	// immediately, while narrow/global Allow rules mark ct mark 0x100 for remapped forward accepts.
 	b.WriteString("  chain pre_filter {\n")
 	if cfg.Mode != model.ModeBlockAll && cfg.Mode != model.ModeDisabled {
+		if zp.InboundLan == model.ZoneBlockAll {
+			b.WriteString("    ip saddr { 10.0.0.0/8, 172.16.0.0/12, 192.168.0.0/16, 169.254.0.0/16, 100.64.0.0/10 } ct state new drop comment \"Block All LAN Inbound\"\n")
+			b.WriteString("    ip6 saddr { fe80::/10, fc00::/7 } ct state new drop comment \"Block All LAN6 Inbound\"\n")
+		}
+		if zp.InboundInternet == model.ZoneBlockAll {
+			b.WriteString("    ip saddr != { 127.0.0.0/8, 10.0.0.0/8, 172.16.0.0/12, 192.168.0.0/16, 169.254.0.0/16, 100.64.0.0/10 } ct state new drop comment \"Block All Internet Inbound\"\n")
+			b.WriteString("    ip6 saddr != { ::1/128, fe80::/10, fc00::/7 } ct state new drop comment \"Block All Internet6 Inbound\"\n")
+		}
 		if cfg.Blocklists.EnableBlocklists {
 			if cfg.Blocklists.CustomBlockedIps != "" {
 				emitIpDrops(&b, cfg.Blocklists.CustomBlockedIps, "saddr", "Blocklist IP")
@@ -159,6 +169,14 @@ func BuildRuleset(cfg model.ServerConfig, queueNum uint16) string {
 	if cfg.Mode == model.ModeBlockAll {
 		b.WriteString("    drop comment \"BlockAll Mode\"\n")
 	} else {
+		if zp.OutboundLan == model.ZoneBlockAll {
+			b.WriteString("    ip daddr { 10.0.0.0/8, 172.16.0.0/12, 192.168.0.0/16, 169.254.0.0/16, 100.64.0.0/10 } ct state new drop comment \"Block All LAN Outbound\"\n")
+			b.WriteString("    ip6 daddr { fe80::/10, fc00::/7 } ct state new drop comment \"Block All LAN6 Outbound\"\n")
+		}
+		if zp.OutboundInternet == model.ZoneBlockAll {
+			b.WriteString("    ip daddr != { 127.0.0.0/8, 10.0.0.0/8, 172.16.0.0/12, 192.168.0.0/16, 169.254.0.0/16, 100.64.0.0/10 } ct state new drop comment \"Block All Internet Outbound\"\n")
+			b.WriteString("    ip6 daddr != { ::1/128, fe80::/10, fc00::/7 } ct state new drop comment \"Block All Internet6 Outbound\"\n")
+		}
 		if cfg.EnableRawSocketBlock {
 			b.WriteString("    meta l4proto != { tcp, udp, icmp, ipv6-icmp } drop comment \"Raw Socket Block\"\n")
 		}
@@ -346,9 +364,10 @@ func emitLanPreDrops(b *strings.Builder, cfg model.ServerConfig, nowUtc time.Tim
 }
 
 func emitGlobalPreRules(b *strings.Builder, cfg model.ServerConfig) {
+	var narrowBlocks []model.GranularRule
 	var narrowAllows []model.GranularRule
 	var broadAllows []model.GranularRule
-	var blockRules []model.GranularRule
+	var broadBlocks []model.GranularRule
 
 	for _, ex := range cfg.AppExceptions {
 		if ex.Disabled || ex.SubjectKind != model.SubjectGlobal || ex.PolicyKind != model.PolicyRuleList {
@@ -369,21 +388,29 @@ func emitGlobalPreRules(b *strings.Builder, cfg model.ServerConfig) {
 					broadAllows = append(broadAllows, gr)
 				}
 			} else if gr.Action == model.ActionBlock {
-				blockRules = append(blockRules, gr)
+				if !isWildcardAddr(gr.RemoteAddresses) {
+					narrowBlocks = append(narrowBlocks, gr)
+				} else {
+					broadBlocks = append(broadBlocks, gr)
+				}
 			}
 		}
 	}
 
-	// 1. Narrow Allow rules return early from pre_filter and mark conntrack 0x100 for DNAT
+	// 1. Explicit Narrow IP Block rules ALWAYS drop first before any Allow
+	for _, gr := range narrowBlocks {
+		emitGranularPreStatements(b, gr, "drop", "Global Block Port IP")
+	}
+	// 2. Narrow Allow rules return early from pre_filter and mark conntrack 0x100 for DNAT
 	for _, gr := range narrowAllows {
 		emitGranularPreStatements(b, gr, "ct mark set 0x100 return", "Docker/Global Allow")
 	}
-	// 2. Broad Allow rules mark conntrack 0x100 (without returning so explicit Blocks still override)
+	// 3. Broad Allow rules mark conntrack 0x100 (without returning so explicit Blocks still override)
 	for _, gr := range broadAllows {
 		emitGranularPreStatements(b, gr, "ct mark set 0x100", "Docker/Global Allow")
 	}
-	// 3. Explicit Global Block rules drop directly in prerouting before Docker dstnat
-	for _, gr := range blockRules {
+	// 4. Explicit Broad Block rules drop directly in prerouting before Docker dstnat
+	for _, gr := range broadBlocks {
 		emitGranularPreStatements(b, gr, "drop", "Global Block Port")
 	}
 }
@@ -448,6 +475,32 @@ func emitDockerForwardRules(b *strings.Builder, dockerRules []model.DockerContai
 		v4, v6 := splitV4V6Addrs(dr.Address)
 		if len(v4) == 0 && len(v6) == 0 {
 			continue
+		}
+		if strings.TrimSpace(dr.BlockRemoteIps) != "" {
+			bv4, bv6 := splitV4V6Addrs(dr.BlockRemoteIps)
+			if len(v4) > 0 && len(bv4) > 0 {
+				cSet, rSet := strings.Join(v4, ", "), strings.Join(bv4, ", ")
+				b.WriteString(fmt.Sprintf("    ip saddr { %s } ip daddr { %s } drop comment \"Docker Block Remote IP\"\n", cSet, rSet))
+				b.WriteString(fmt.Sprintf("    ip daddr { %s } ip saddr { %s } drop comment \"Docker Block Remote IP In\"\n", cSet, rSet))
+			}
+			if len(v6) > 0 && len(bv6) > 0 {
+				cSet, rSet := strings.Join(v6, ", "), strings.Join(bv6, ", ")
+				b.WriteString(fmt.Sprintf("    ip6 saddr { %s } ip6 daddr { %s } drop comment \"Docker Block6 Remote IP\"\n", cSet, rSet))
+				b.WriteString(fmt.Sprintf("    ip6 daddr { %s } ip6 saddr { %s } drop comment \"Docker Block6 Remote IP In\"\n", cSet, rSet))
+			}
+		}
+		if strings.TrimSpace(dr.AllowRemoteIps) != "" {
+			av4, av6 := splitV4V6Addrs(dr.AllowRemoteIps)
+			if len(v4) > 0 && len(av4) > 0 {
+				cSet, rSet := strings.Join(v4, ", "), strings.Join(av4, ", ")
+				b.WriteString(fmt.Sprintf("    ip saddr { %s } ip daddr { %s } accept comment \"Docker Allow Remote IP\"\n", cSet, rSet))
+				b.WriteString(fmt.Sprintf("    ip daddr { %s } ip saddr { %s } accept comment \"Docker Allow Remote IP In\"\n", cSet, rSet))
+			}
+			if len(v6) > 0 && len(av6) > 0 {
+				cSet, rSet := strings.Join(v6, ", "), strings.Join(av6, ", ")
+				b.WriteString(fmt.Sprintf("    ip6 saddr { %s } ip6 daddr { %s } accept comment \"Docker Allow6 Remote IP\"\n", cSet, rSet))
+				b.WriteString(fmt.Sprintf("    ip6 daddr { %s } ip6 saddr { %s } accept comment \"Docker Allow6 Remote IP In\"\n", cSet, rSet))
+			}
 		}
 		switch dr.OutboundPolicy {
 		case "BlockAll":

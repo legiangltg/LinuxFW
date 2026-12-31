@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Concurrent;
 using System.Collections.Generic;
 using System.Drawing;
 using System.Linq;
@@ -14,15 +15,18 @@ namespace LinuxFWController
         private readonly AppConfig Config;
         private readonly SshLinuxFwClient Ssh;
         private readonly ListView list;
-        private readonly CheckBox chkShowActive, chkShowListen, chkShowBlocked, chkShowInternet, chkShowLocal, chkShowIn, chkShowOut, chkProcessTree, chkAutoRefresh;
+        private readonly CheckBox chkShowActive, chkShowListen, chkShowBlocked, chkShowInternet, chkShowLocal, chkShowIn, chkShowOut, chkProcessTree, chkResolveDns, chkCheckSig, chkAutoRefresh;
         private readonly NumericUpDown numBlockedSec, numRefreshSec;
         private readonly TextBox txtFilter, txtSelectedDetail;
         private readonly Label lblStatus;
         private readonly System.Windows.Forms.Timer refreshTimer;
 
+        private readonly ConcurrentDictionary<string, string> HostnameCache = new(StringComparer.OrdinalIgnoreCase);
+        private readonly ConcurrentDictionary<string, BinaryTrustInfo> SignatureCache = new(StringComparer.Ordinal);
+        private readonly Dictionary<string, string?> ExpectedHashByExe = new(StringComparer.Ordinal);
         private List<RemoteConnectionRow> LastConnections = new();
         private List<BlockLogEntry> LastBlockedLogs = new();
-        private bool MenuOpen;
+        private bool MenuOpen, EnrichRunning;
 
         public RemoteConnectionsForm(MainForm hostCtrl, AppConfig cfg, SshLinuxFwClient ssh)
         {
@@ -36,7 +40,7 @@ namespace LinuxFWController
 
             Controls.Add(new Label { Text = Utils.T("Filter:", "Lọc:"), Location = new Point(12, 13), AutoSize = true });
             txtFilter = new TextBox { Location = new Point(54, 10), Width = 320 };
-            Utils.SetPlaceholder(txtFilter, Utils.T("Filter by app, PID, IP, port, ipv4/ipv6, note...", "Lọc theo app, PID, IP, cổng, ipv4/ipv6, ghi chú..."));
+            Utils.SetPlaceholder(txtFilter, Utils.T("Filter by app, PID, IP, domain, sig, port, note...", "Lọc theo app, PID, IP, tên miền, chữ ký, cổng, ghi chú..."));
             txtFilter.TextChanged += (_, _) => RenderRows();
             var btnClear = new Button { Text = Utils.T("Clear", "Xóa lọc"), Location = new Point(380, 9), Size = new Size(68, 24) };
             btnClear.Click += (_, _) => txtFilter.Clear();
@@ -53,7 +57,10 @@ namespace LinuxFWController
             ctx.Items.Add(Utils.T("Hard Block App (IN && OUT)", "Chặn cứng App (Vào && Ra)"), AppIcons.RemoveBitmap, async (_, _) => await QuickAppPolicyAsync("HardBlock"));
             ctx.Items.Add(new ToolStripSeparator());
             ctx.Items.Add(Utils.T("Copy Remote IP", "Sao chép IP đích"), null, (_, _) => CopySelectedField(r => r.RemoteAddress));
+            ctx.Items.Add(Utils.T("Copy Resolved Domain (rDNS)", "Sao chép Tên miền (rDNS)"), null, (_, _) => CopySelectedField(r => GetCachedHostname(r.RemoteAddress)));
             ctx.Items.Add(Utils.T("Copy Executable Path", "Sao chép Đường dẫn App"), null, (_, _) => CopySelectedField(r => r.ExePath));
+            ctx.Items.Add(Utils.T("Copy Binary SHA-256", "Sao chép mã SHA-256 App"), null, (_, _) => CopySelectedField(r => SignatureCache.TryGetValue(r.ExePath, out var sig) ? sig.Sha256 : string.Empty));
+            ctx.Items.Add(Utils.T("Pin Binary SHA-256 (Hash Guard)...", "Khóa mã SHA-256 chống giả mạo..."), AppIcons.AddBitmap, async (_, _) => await PinSelectedBinarySha256Async());
             ctx.Items.Add(Utils.T("Copy Command Line", "Sao chép Dòng lệnh"), null, (_, _) => CopySelectedField(r => r.CommandLine));
             ctx.Items.Add(new ToolStripSeparator());
             ctx.Items.Add(Utils.T("Lookup IP Info...", "Tra cứu IP..."), AppIcons.InfoBitmap, async (_, _) => await LookupIpAsync());
@@ -63,30 +70,32 @@ namespace LinuxFWController
             ctx.Closed += (_, _) => MenuOpen = false;
 
             list = new ListView { Location = new Point(12, 42), Size = new Size(1256, 482), Anchor = AnchorStyles.Top | AnchorStyles.Bottom | AnchorStyles.Left | AnchorStyles.Right, View = View.Details, FullRowSelect = true, GridLines = true, HideSelection = false, MultiSelect = true, ContextMenuStrip = ctx };
-            list.Columns.Add(Utils.T("Process (PID)", "Tiến trình (PID)"), 145);
-            list.Columns.Add(Utils.T("Dir", "Chiều"), 58);
-            list.Columns.Add(Utils.T("Proto", "Giao thức"), 86);
+            list.Columns.Add(Utils.T("Process (PID)", "Tiến trình (PID)"), 138);
+            list.Columns.Add(Utils.T("Dir", "Chiều"), 54);
+            list.Columns.Add(Utils.T("Proto", "Giao thức"), 80);
+            list.Columns.Add(Utils.T("Local IP", "IP nguồn (Local)"), 108);
             list.Columns.Add(Utils.T("L.Port", "Cổng nguồn"), 64);
-            list.Columns.Add(Utils.T("Remote IP", "IP đích"), 120);
+            list.Columns.Add(Utils.T("Remote IP", "IP đích (Remote)"), 112);
+            list.Columns.Add(Utils.T("Domain (rDNS)", "Tên miền (rDNS)"), 150);
             list.Columns.Add(Utils.T("R.Port", "Cổng đích"), 64);
-            list.Columns.Add(Utils.T("Network", "Mạng"), 70);
-            list.Columns.Add(Utils.T("State / Reason", "Trạng thái"), 135);
-            list.Columns.Add("CPU", 58);
-            list.Columns.Add("RAM", 72);
-            list.Columns.Add(Utils.T("TX Rate", "Gửi/s"), 72);
-            list.Columns.Add(Utils.T("RX Rate", "Nhận/s"), 72);
-            list.Columns.Add(Utils.T("Local IP", "IP nguồn"), 112);
-            list.Columns.Add(Utils.T("Executable Path", "Đường dẫn App"), 190);
+            list.Columns.Add(Utils.T("Network", "Mạng"), 66);
+            list.Columns.Add(Utils.T("State / Reason", "Trạng thái"), 122);
+            list.Columns.Add(Utils.T("Signature / SHA-256", "Chữ ký số / SHA-256"), 155);
+            list.Columns.Add("CPU", 54);
+            list.Columns.Add("RAM", 68);
+            list.Columns.Add(Utils.T("TX Rate", "Gửi/s"), 68);
+            list.Columns.Add(Utils.T("RX Rate", "Nhận/s"), 68);
+            list.Columns.Add(Utils.T("Executable Path", "Đường dẫn App"), 185);
             list.Columns.Add(Utils.T("Service Unit", "Dịch vụ systemd"), 115);
-            list.Columns.Add(Utils.T("User", "User"), 80);
-            list.Columns.Add(Utils.T("Command Line", "Dòng lệnh"), 185);
-            list.Columns.Add(Utils.T("Note", "Ghi chú"), 125);
+            list.Columns.Add(Utils.T("User", "User"), 78);
+            list.Columns.Add(Utils.T("Command Line", "Dòng lệnh"), 175);
+            list.Columns.Add(Utils.T("Note", "Ghi chú"), 120);
             list.DoubleClick += (_, _) => EditNote();
             list.SelectedIndexChanged += (_, _) => UpdateSelectedDetail();
-            ListViewSortHelper.Attach(list, col => col switch { 3 or 5 or 8 => SortColumnKind.Numeric, 9 or 10 or 11 => SortColumnKind.ByteSize, 4 or 12 => SortColumnKind.IpAddress, _ => SortColumnKind.Text });
+            ListViewSortHelper.Attach(list, col => col switch { 4 or 7 or 11 => SortColumnKind.Numeric, 12 or 13 or 14 => SortColumnKind.ByteSize, 3 or 5 => SortColumnKind.IpAddress, _ => SortColumnKind.Text });
             Utils.SetDoubleBuffering(list, true);
 
-            txtSelectedDetail = new TextBox { Location = new Point(12, 530), Size = new Size(1256, 22), ReadOnly = true, Anchor = AnchorStyles.Bottom | AnchorStyles.Left | AnchorStyles.Right, Text = Utils.T("Select a row to inspect full executable path, endpoints, and command line.", "Chọn một dòng để xem nhanh đường dẫn, endpoint và dòng lệnh đầy đủ.") };
+            txtSelectedDetail = new TextBox { Location = new Point(12, 530), Size = new Size(1256, 22), ReadOnly = true, Anchor = AnchorStyles.Bottom | AnchorStyles.Left | AnchorStyles.Right, Text = Utils.T("Select a row to inspect full path, rDNS domain, SHA-256 signature, and command line.", "Chọn một dòng để xem đường dẫn, tên miền rDNS, chữ ký SHA-256 và dòng lệnh đầy đủ.") };
 
             var flpFilters = new FlowLayoutPanel
             {
@@ -96,22 +105,26 @@ namespace LinuxFWController
                 WrapContents = false,
                 Padding = new Padding(0)
             };
-            CheckBox MakeFilterChk(string txt, bool chk) => new CheckBox { Text = txt, AutoSize = true, Checked = chk, Margin = new Padding(0, 4, 10, 0) };
+            CheckBox MakeFilterChk(string txt, bool chk) => new CheckBox { Text = txt, AutoSize = true, Checked = chk, Margin = new Padding(0, 4, 9, 0) };
             chkShowActive = MakeFilterChk(Utils.T("Active", "Đang kết nối"), cfg.ConnectionsShowActive);
             chkShowListen = MakeFilterChk(Utils.T("Listen", "Cổng mở"), cfg.ConnectionsShowListen);
             chkShowBlocked = MakeFilterChk(Utils.T("Blocked(s):", "Bị chặn(s):"), cfg.ConnectionsShowBlocked);
             chkShowBlocked.Margin = new Padding(0, 4, 2, 0);
-            numBlockedSec = new NumericUpDown { Width = 54, Minimum = 5, Maximum = 86400, Value = Math.Max(5, cfg.ConnectionsBlockedLookbackSeconds), Margin = new Padding(0, 1, 10, 0) };
+            numBlockedSec = new NumericUpDown { Width = 52, Minimum = 5, Maximum = 86400, Value = Math.Max(5, cfg.ConnectionsBlockedLookbackSeconds), Margin = new Padding(0, 1, 9, 0) };
             chkShowInternet = MakeFilterChk("Internet", cfg.ConnectionsShowInternet);
             chkShowLocal = MakeFilterChk("LAN", cfg.ConnectionsShowLocal);
             chkProcessTree = MakeFilterChk(Utils.T("Tree", "Cây PID"), cfg.ConnectionsProcessTree);
             chkShowIn = MakeFilterChk(Utils.T("⬇ IN", "⬇ Vào"), cfg.ConnectionsShowInbound);
             chkShowOut = MakeFilterChk(Utils.T("⬆ OUT", "⬆ Ra"), cfg.ConnectionsShowOutbound);
+            chkResolveDns = MakeFilterChk(Utils.T("rDNS", "Tên miền"), cfg.ConnectionsResolveDns);
+            chkCheckSig = MakeFilterChk(Utils.T("Sig/Hash", "Chữ ký số"), cfg.ConnectionsCheckSignature);
             chkAutoRefresh = MakeFilterChk(Utils.T("Auto(s):", "Tự cập nhật(s):"), false);
             chkAutoRefresh.Margin = new Padding(0, 4, 2, 0);
-            numRefreshSec = new NumericUpDown { Width = 46, Minimum = 1, Maximum = 60, Value = Math.Max(1, Math.Min(60, cfg.ConnectionsRefreshSeconds)), Margin = new Padding(0, 1, 0, 0) };
-            flpFilters.Controls.AddRange(new Control[] { chkShowActive, chkShowListen, chkShowBlocked, numBlockedSec, chkShowInternet, chkShowLocal, chkProcessTree, chkShowIn, chkShowOut, chkAutoRefresh, numRefreshSec });
+            numRefreshSec = new NumericUpDown { Width = 44, Minimum = 1, Maximum = 60, Value = Math.Max(1, Math.Min(60, cfg.ConnectionsRefreshSeconds)), Margin = new Padding(0, 1, 0, 0) };
+            flpFilters.Controls.AddRange(new Control[] { chkShowActive, chkShowListen, chkShowBlocked, numBlockedSec, chkShowInternet, chkShowLocal, chkProcessTree, chkShowIn, chkShowOut, chkResolveDns, chkCheckSig, chkAutoRefresh, numRefreshSec });
             foreach (var c in new[] { chkShowActive, chkShowListen, chkShowBlocked, chkShowInternet, chkShowLocal, chkShowIn, chkShowOut, chkProcessTree }) c.CheckedChanged += (_, _) => RenderRows();
+            chkResolveDns.CheckedChanged += async (_, _) => { RenderRows(); if (chkResolveDns.Checked) await EnrichForensicsAsync(); };
+            chkCheckSig.CheckedChanged += async (_, _) => { RenderRows(); if (chkCheckSig.Checked) await EnrichForensicsAsync(); };
 
             int y2 = 594;
             bool dark = Utils.IsDarkModeActive(cfg);
@@ -148,6 +161,8 @@ namespace LinuxFWController
                 Config.ConnectionsShowInbound = chkShowIn.Checked;
                 Config.ConnectionsShowOutbound = chkShowOut.Checked;
                 Config.ConnectionsProcessTree = chkProcessTree.Checked;
+                Config.ConnectionsResolveDns = chkResolveDns.Checked;
+                Config.ConnectionsCheckSignature = chkCheckSig.Checked;
                 Config.ConnectionsRefreshSeconds = (int)numRefreshSec.Value;
                 AppConfigStore.Save(Config);
             };
@@ -177,6 +192,7 @@ namespace LinuxFWController
                 if (IsDisposed) return;
                 LastConnections = snapTask.Result.Connections; LastBlockedLogs = logsTask.Result;
                 RenderRows();
+                _ = EnrichForensicsAsync();
             }
             catch (Exception ex) { if (!IsDisposed) lblStatus.Text = ex.Message; }
         }
@@ -224,13 +240,18 @@ namespace LinuxFWController
             if (q.Length > 0) merged = merged.Where(r =>
             {
                 Config.ConnectionNotes.TryGetValue($"{hostId}|{r.ExePath}|{r.RemoteAddress}", out string? note);
+                string rdns = GetCachedHostname(r.RemoteAddress);
+                string sigTxt = GetSignatureDisplay(r.ExePath);
                 return r.ProcessName.IndexOf(q, StringComparison.OrdinalIgnoreCase) >= 0
                     || r.ExePath.IndexOf(q, StringComparison.OrdinalIgnoreCase) >= 0
                     || r.ServiceUnit.IndexOf(q, StringComparison.OrdinalIgnoreCase) >= 0
                     || r.UserName.IndexOf(q, StringComparison.OrdinalIgnoreCase) >= 0
                     || r.CommandLine.IndexOf(q, StringComparison.OrdinalIgnoreCase) >= 0
                     || r.State.IndexOf(q, StringComparison.OrdinalIgnoreCase) >= 0
+                    || r.LocalAddress.IndexOf(q, StringComparison.OrdinalIgnoreCase) >= 0
                     || r.RemoteAddress.IndexOf(q, StringComparison.OrdinalIgnoreCase) >= 0
+                    || rdns.IndexOf(q, StringComparison.OrdinalIgnoreCase) >= 0
+                    || sigTxt.IndexOf(q, StringComparison.OrdinalIgnoreCase) >= 0
                     || r.RemotePort.ToString().Contains(q)
                     || r.LocalPort.ToString().Contains(q)
                     || ((Utils.IsIPv6Address(r.LocalAddress) || Utils.IsIPv6Address(r.RemoteAddress)) ? "ipv6" : "ipv4").Contains(q.ToLowerInvariant())
@@ -252,13 +273,16 @@ namespace LinuxFWController
                     : "-";
                 string protoLabel = $"{r.Protocol} ({((Utils.IsIPv6Address(r.LocalAddress) || Utils.IsIPv6Address(r.RemoteAddress)) ? "IPv6" : "IPv4")})";
                 string dirLabel = string.Equals(r.Direction, "In", StringComparison.OrdinalIgnoreCase) ? "⬇ IN" : "⬆ OUT";
+                string rdnsCol = chkResolveDns.Checked ? GetCachedHostname(r.RemoteAddress) : "-";
+                string sigCol = chkCheckSig.Checked ? GetSignatureDisplay(r.ExePath) : "-";
                 var li = new ListViewItem(new[]
                 {
-                    title, dirLabel, protoLabel, r.LocalPort.ToString(), r.RemoteAddress, r.RemotePort.ToString(),
-                    Utils.FormatNetworkKind(r.Network), r.State, cpuTxt, ramTxt, Utils.FormatByteRate(r.SendBps), Utils.FormatByteRate(r.RecvBps),
-                    r.LocalAddress, r.ExePath, r.ServiceUnit, r.UserName, r.CommandLine, note ?? ""
+                    title, dirLabel, protoLabel, r.LocalAddress, r.LocalPort.ToString(), r.RemoteAddress, rdnsCol, r.RemotePort.ToString(),
+                    Utils.FormatNetworkKind(r.Network), r.State, sigCol, cpuTxt, ramTxt, Utils.FormatByteRate(r.SendBps), Utils.FormatByteRate(r.RecvBps),
+                    r.ExePath, r.ServiceUnit, r.UserName, r.CommandLine, note ?? ""
                 }) { Tag = r };
-                if (r.IsBlockedLog) li.BackColor = Utils.GetBlockedRowBackColor(dark);
+                if (r.IsBlockedLog || sigCol.StartsWith("TAMPERED", StringComparison.OrdinalIgnoreCase) || sigCol.StartsWith("MODIFIED", StringComparison.OrdinalIgnoreCase) || sigCol.StartsWith("SAI HASH", StringComparison.OrdinalIgnoreCase) || sigCol.StartsWith("BỊ SỬA", StringComparison.OrdinalIgnoreCase))
+                    li.BackColor = Utils.GetBlockedRowBackColor(dark);
                 else if (string.Equals(r.State, "LISTEN", StringComparison.OrdinalIgnoreCase) || string.Equals(r.State, "UNCONN", StringComparison.OrdinalIgnoreCase)) li.ForeColor = Utils.GetMutedForeColor(dark);
                 list.Items.Add(li);
             }
@@ -345,11 +369,172 @@ namespace LinuxFWController
         {
             if (list.SelectedItems.Count != 1 || list.SelectedItems[0].Tag is not RemoteConnectionRow r)
             {
-                txtSelectedDetail.Text = Utils.T("Select a row to inspect full executable path, endpoints, and command line.", "Chọn một dòng để xem nhanh đường dẫn, endpoint và dòng lệnh đầy đủ.");
+                txtSelectedDetail.Text = Utils.T("Select a row to inspect full path, rDNS domain, SHA-256 signature, and command line.", "Chọn một dòng để xem đường dẫn, tên miền rDNS, chữ ký SHA-256 và dòng lệnh đầy đủ.");
                 return;
             }
             string app = string.IsNullOrEmpty(r.ExePath) ? r.ProcessName : r.ExePath;
-            txtSelectedDetail.Text = $"[{r.State}] {app} | {r.LocalAddress}:{r.LocalPort} -> {r.RemoteAddress}:{r.RemotePort} | Cmd: {(string.IsNullOrEmpty(r.CommandLine) ? "-" : r.CommandLine)}";
+            string rdns = GetCachedHostname(r.RemoteAddress);
+            string hostSuffix = string.IsNullOrEmpty(rdns) || rdns == "-" ? "" : $" ({rdns})";
+            string sigSuffix = !string.IsNullOrEmpty(r.ExePath) && SignatureCache.TryGetValue(r.ExePath, out var sig)
+                ? $" | Sig: {GetSignatureDisplay(r.ExePath)}{(string.IsNullOrEmpty(sig.Sha256) ? "" : $" | SHA256: {sig.Sha256}")}"
+                : "";
+            txtSelectedDetail.Text = $"[{r.State}] {app} | {r.LocalAddress}:{r.LocalPort} -> {r.RemoteAddress}{hostSuffix}:{r.RemotePort}{sigSuffix} | Cmd: {(string.IsNullOrEmpty(r.CommandLine) ? "-" : r.CommandLine)}";
+        }
+
+        private string GetCachedHostname(string? remoteIp)
+        {
+            if (string.IsNullOrWhiteSpace(remoteIp) || !ConnectionForensicsHelper.ShouldResolveIp(remoteIp)) return "-";
+            return HostnameCache.TryGetValue(remoteIp!.Trim(), out string? host) ? (string.IsNullOrEmpty(host) ? "-" : host) : "...";
+        }
+
+        private string GetSignatureDisplay(string? exePath)
+        {
+            if (string.IsNullOrWhiteSpace(exePath)) return "-";
+            if (!SignatureCache.TryGetValue(exePath!, out var sig)) return "...";
+            ExpectedHashByExe.TryGetValue(exePath!, out string? expHash);
+            return sig.FormatColumnText(expHash);
+        }
+
+        private async Task EnrichForensicsAsync()
+        {
+            if (EnrichRunning || !Ssh.IsConnected || IsDisposed || Disposing) return;
+            if (!chkResolveDns.Checked && !chkCheckSig.Checked) return;
+            EnrichRunning = true;
+            try
+            {
+                var snapshotRows = LastConnections.Concat(LastBlockedLogs.Select(b => new RemoteConnectionRow { RemoteAddress = b.RemoteIP, ExePath = b.ExePath })).ToList();
+                bool changed = false;
+
+                if (chkCheckSig.Checked)
+                {
+                    if (Ssh.IsAgentInstalled)
+                    {
+                        try
+                        {
+                            var st = await Ssh.GetStatusAsync();
+                            ExpectedHashByExe.Clear();
+                            foreach (var ex in st.Config.AppExceptions)
+                                if (!string.IsNullOrEmpty(ex.Target) && !string.IsNullOrEmpty(ex.ExpectedSha256))
+                                    ExpectedHashByExe[ex.Target] = ex.ExpectedSha256;
+                        }
+                        catch { }
+                    }
+                    var missingExes = snapshotRows
+                        .Select(r => r.ExePath)
+                        .Where(p => !string.IsNullOrWhiteSpace(p) && p.StartsWith("/") && !SignatureCache.ContainsKey(p))
+                        .Distinct(StringComparer.Ordinal)
+                        .Take(35)
+                        .ToList();
+                    if (missingExes.Count > 0)
+                    {
+                        string cmd = ConnectionForensicsHelper.BuildBinaryTrustInspectCommand(missingExes);
+                        if (!string.IsNullOrEmpty(cmd))
+                        {
+                            var res = await Ssh.RunCommandAsync(cmd, asRoot: true, timeoutSec: 15);
+                            var parsed = ConnectionForensicsHelper.ParseBinaryTrustOutput(res.StdOut);
+                            foreach (string p in missingExes)
+                            {
+                                if (parsed.TryGetValue(p, out var info)) SignatureCache[p] = info;
+                                else SignatureCache[p] = new BinaryTrustInfo { ExePath = p, VerifyState = "Custom" };
+                                changed = true;
+                            }
+                        }
+                    }
+                }
+
+                if (chkResolveDns.Checked)
+                {
+                    var missingIps = snapshotRows
+                        .Select(r => r.RemoteAddress)
+                        .Where(ip => ConnectionForensicsHelper.ShouldResolveIp(ip) && !HostnameCache.ContainsKey(ip!.Trim()))
+                        .Select(ip => ip!.Trim())
+                        .Distinct(StringComparer.OrdinalIgnoreCase)
+                        .Take(40)
+                        .ToList();
+                    if (missingIps.Count > 0)
+                    {
+                        string dnsCmd = ConnectionForensicsHelper.BuildGetentHostsCommand(missingIps);
+                        if (!string.IsNullOrEmpty(dnsCmd))
+                        {
+                            try
+                            {
+                                var dnsRes = await Ssh.RunCommandAsync(dnsCmd, asRoot: false, timeoutSec: 8);
+                                foreach (var kv in ConnectionForensicsHelper.ParseGetentHostsOutput(dnsRes.StdOut))
+                                {
+                                    HostnameCache[kv.Key] = kv.Value;
+                                    changed = true;
+                                }
+                            }
+                            catch { }
+                        }
+                        var stillMissing = missingIps.Where(ip => !HostnameCache.ContainsKey(ip)).Take(12).ToList();
+                        await Task.WhenAll(stillMissing.Select(async ip =>
+                        {
+                            try
+                            {
+                                if (IPAddress.TryParse(ip, out var addr))
+                                {
+                                    var lookupTask = Dns.GetHostEntryAsync(addr);
+                                    var completed = await Task.WhenAny(lookupTask, Task.Delay(1800));
+                                    if (completed == lookupTask)
+                                    {
+                                        string h = (await lookupTask).HostName?.Trim().TrimEnd('.') ?? string.Empty;
+                                        HostnameCache[ip] = string.Equals(h, ip, StringComparison.OrdinalIgnoreCase) ? string.Empty : h;
+                                    }
+                                    else HostnameCache[ip] = string.Empty;
+                                }
+                                else HostnameCache[ip] = string.Empty;
+                            }
+                            catch { HostnameCache[ip] = string.Empty; }
+                            changed = true;
+                        }));
+                    }
+                }
+
+                if (changed && !IsDisposed && !Disposing)
+                {
+                    RenderRows();
+                    UpdateSelectedDetail();
+                }
+            }
+            catch { }
+            finally { EnrichRunning = false; }
+        }
+
+        private async Task PinSelectedBinarySha256Async()
+        {
+            if (list.SelectedItems.Count != 1 || list.SelectedItems[0].Tag is not RemoteConnectionRow r || string.IsNullOrWhiteSpace(r.ExePath))
+                return;
+            if (!Ssh.IsAgentInstalled)
+            {
+                MessageBox.Show(this, Utils.T("Hash Guard requires linuxfw installed on Linux.", "Chức năng khóa mã SHA-256 (Hash Guard) cần cài linuxfw trên máy chủ."), "LinuxFW Controller");
+                return;
+            }
+            if (!SignatureCache.TryGetValue(r.ExePath, out var sig) || string.IsNullOrWhiteSpace(sig.Sha256))
+            {
+                string cmd = ConnectionForensicsHelper.BuildBinaryTrustInspectCommand(new[] { r.ExePath });
+                var res = await Ssh.RunCommandAsync(cmd, asRoot: true, timeoutSec: 10);
+                var parsed = ConnectionForensicsHelper.ParseBinaryTrustOutput(res.StdOut);
+                if (!parsed.TryGetValue(r.ExePath, out sig) || string.IsNullOrWhiteSpace(sig.Sha256))
+                {
+                    MessageBox.Show(this, Utils.T("Could not compute SHA-256 for this binary.", "Không thể lấy mã SHA-256 của file chạy này."), "LinuxFW Controller", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+                    return;
+                }
+                SignatureCache[r.ExePath] = sig;
+            }
+            var st = await Ssh.GetStatusAsync();
+            var ex = st.Config.AppExceptions.FirstOrDefault(x => string.Equals(x.Target, r.ExePath, StringComparison.Ordinal));
+            if (ex == null)
+            {
+                ex = new AppException { SubjectKind = "Executable", Target = r.ExePath, PolicyKind = "RuleList", Rules = new List<GranularRule>(), Comment = $"Pinned SHA-256 ({r.ProcessName})" };
+                st.Config.AppExceptions.Add(ex);
+            }
+            ex.ExpectedSha256 = sig.Sha256;
+            st.Config.EnableExeHashGuard = true;
+            await Ssh.PushServerConfigAsync(st.Config);
+            ExpectedHashByExe[r.ExePath] = sig.Sha256;
+            RenderRows();
+            MessageBox.Show(this, Utils.T($"Pinned SHA-256 Hash Guard for {r.ExePath}:\n{sig.Sha256}", $"Đã bật Hash Guard cho {r.ExePath}:\n{sig.Sha256}"), "LinuxFW Controller", MessageBoxButtons.OK, MessageBoxIcon.Information);
         }
 
         private void CopySelectedField(Func<RemoteConnectionRow, string> selector)

@@ -530,6 +530,233 @@ namespace LinuxFW.Tests
             var lanNullBlk = new LinuxFwServerConfig();
             LanNetworkHelper.ApplySpecialPresets(lanNullBlk, new[] { "lan-special-smb" }, 22, enableLanOnlyPing: false);
             Assert(LanNetworkHelper.IsSpecialPresetEnabled(lanNullBlk, "lan-special-smb"), "ApplySpecialPresets handles null CustomBlockedPorts cleanly");
+
+            // Connection forensics (rDNS & binary signature/SHA-256) tests
+            var defConnCfg = new AppConfig();
+            Assert(defConnCfg.ConnectionsResolveDns && defConnCfg.ConnectionsCheckSignature, "AppConfig enables rDNS and binary signature inspection by default");
+            string getentSample = "172.16.10.143   zabbix-srv.internal zabbix\n8.8.8.8         dns.google\n127.0.0.1       localhost\n";
+            var rdnsMap = ConnectionForensicsHelper.ParseGetentHostsOutput(getentSample);
+            Assert(rdnsMap["172.16.10.143"] == "zabbix-srv.internal" && rdnsMap["8.8.8.8"] == "dns.google", "ParseGetentHostsOutput resolves hostnames per IP cleanly");
+            Assert(!ConnectionForensicsHelper.ShouldResolveIp("127.0.0.1") && !ConnectionForensicsHelper.ShouldResolveIp("0.0.0.0") && ConnectionForensicsHelper.ShouldResolveIp("172.16.10.143"), "ShouldResolveIp skips unspecified/loopback addresses");
+            string sigSample = "SIG|/usr/sbin/sshd|deadbeef1234567890|Signed|openssh-server\nSIG|/tmp/evil|cafe0011223344|Tampered|curl\nSIG|/usr/local/bin/custom|abcdef9876543210|Custom|\n";
+            var sigMap = ConnectionForensicsHelper.ParseBinaryTrustOutput(sigSample);
+            Assert(sigMap.Count == 3 && sigMap["/usr/sbin/sshd"].PackageName == "openssh-server" && sigMap["/tmp/evil"].VerifyState == "Tampered", "ParseBinaryTrustOutput parses SHA-256, package signature state, and package name");
+            Assert(sigMap["/usr/local/bin/custom"].FormatColumnText("differenthash").Contains("HASH") || sigMap["/usr/local/bin/custom"].FormatColumnText("differenthash").Contains("TAMPERED"), "BinaryTrustInfo detects HashGuard SHA-256 mismatch");
+
+            // Docker Host Port: Allow Specific IP(s) Only + Block others
+            Assert(DockerPortPolicyHelper.TryNormalizeIpOrCidrList("172.16.10.143, 192.168.1.0/24", out string normIps) && normIps == "172.16.10.143,192.168.1.0/24", "TryNormalizeIpOrCidrList validates and normalizes IP/CIDR list");
+            Assert(!DockerPortPolicyHelper.TryNormalizeIpOrCidrList("not-an-ip", out _), "TryNormalizeIpOrCidrList rejects invalid IP input");
+            var docCfg = new LinuxFwServerConfig();
+            var docBinding = new DockerPortBinding { ContainerName = "web", HostPort = 7655, ContainerPort = 80, Protocol = "tcp" };
+            DockerPortPolicyHelper.ApplyDockerPortPolicyToConfig(docCfg, docBinding, "SpecificIps", "", "172.16.10.143");
+            string docState = DockerPortPolicyHelper.DescribeDockerPortState(docCfg, 7655, "tcp", out bool docBlk, out bool docAllow);
+            Assert(docAllow && !docBlk && docState == "Only IP: 172.16.10.143", "ApplyDockerPortPolicyToConfig SpecificIps creates narrow Allow + wildcard Block and reports Only IP state");
+
+            // Directional Master Block Flags & DirectionalRuleHelper
+            var dirCfg = new LinuxFwServerConfig
+            {
+                BlockAllLanInbound = true,
+                BlockAllInternetOutbound = true
+            };
+            Assert(dirCfg.BlockAllLanInbound && !dirCfg.BlockAllLanOutbound && !dirCfg.BlockAllInternetInbound && dirCfg.BlockAllInternetOutbound,
+                "LinuxFwServerConfig stores independent Inbound/Outbound LAN & Internet master block flags");
+
+            Assert(DirectionalRuleHelper.ComputeConditionKind("Executable", "/usr/bin/curl", "*", "*") == "App", "ComputeConditionKind App only");
+            Assert(DirectionalRuleHelper.ComputeConditionKind("Global", "*", "192.168.1.50", "*") == "IP", "ComputeConditionKind IP only");
+            Assert(DirectionalRuleHelper.ComputeConditionKind("Global", "*", "*", "8080") == "Port", "ComputeConditionKind Port only");
+            Assert(DirectionalRuleHelper.ComputeConditionKind("Executable", "/usr/bin/curl", "10.0.0.5", "443") == "App+IP+Port", "ComputeConditionKind App+IP+Port");
+
+            DirectionalRuleHelper.ApplyUnifiedRule(dirCfg, new UnifiedRuleSpec
+            {
+                Direction = "In",
+                Action = "Allow",
+                SubjectKind = "Global",
+                SubjectTarget = "*",
+                IpOrSubnet = "172.16.10.143",
+                Protocol = "tcp",
+                Ports = "*",
+                Disabled = false
+            });
+            DirectionalRuleHelper.ApplyUnifiedRule(dirCfg, new UnifiedRuleSpec
+            {
+                Direction = "Out",
+                Action = "Block",
+                SubjectKind = "Executable",
+                SubjectTarget = "/usr/bin/curl",
+                IpOrSubnet = "1.1.1.1",
+                Protocol = "tcp",
+                Ports = "443",
+                Disabled = false
+            });
+            DirectionalRuleHelper.ApplyUnifiedRule(dirCfg, new UnifiedRuleSpec
+            {
+                Direction = "In",
+                Action = "Allow",
+                SubjectKind = "Global",
+                SubjectTarget = "*",
+                IpOrSubnet = "*",
+                Protocol = "tcp",
+                Ports = "8080",
+                Disabled = false
+            });
+
+            var inRows = DirectionalRuleHelper.ExtractRulesForDirection(dirCfg, "In");
+            var outRows = DirectionalRuleHelper.ExtractRulesForDirection(dirCfg, "Out");
+            Assert(inRows.Count == 2 && outRows.Count == 1, "ExtractRulesForDirection splits Inbound and Outbound rules cleanly");
+            Assert(outRows[0].ConditionKind == "App+IP+Port", "ExtractRulesForDirection labels App+IP+Port combined rule accurately");
+
+            DirectionalRuleHelper.ToggleEnabled(dirCfg, inRows[0]);
+            Assert(DirectionalRuleHelper.ExtractRulesForDirection(dirCfg, "In").Exists(r => r.Disabled), "ToggleEnabled flips directional rule state");
+
+            DirectionalRuleHelper.ToggleAllowBlock(dirCfg, outRows[0]);
+            Assert(DirectionalRuleHelper.ExtractRulesForDirection(dirCfg, "Out")[0].Action == "Allow", "ToggleAllowBlock flips directional rule action");
+
+            DirectionalRuleHelper.DeleteRule(dirCfg, inRows[0]);
+            Assert(DirectionalRuleHelper.ExtractRulesForDirection(dirCfg, "In").Count == 1, "DeleteRule removes targeted directional rule");
+
+            // Docker integration inside Inbound Rules & Outbound Rules
+            Assert(DirectionalRuleHelper.ComputeConditionKind("Docker", "web (172.17.0.2)", "*", "*") == "Docker", "ComputeConditionKind Docker");
+            var dDirCfg = new LinuxFwServerConfig { DockerDefaultOutbound = "BlockInternet" };
+            DirectionalRuleHelper.ApplyUnifiedRule(dDirCfg, new UnifiedRuleSpec
+            {
+                Direction = "Out",
+                Action = "Block",
+                SubjectKind = "Docker",
+                SubjectTarget = "web (172.17.0.2)",
+                IpOrSubnet = "Internet",
+                Protocol = "any",
+                Ports = "*"
+            });
+            DirectionalRuleHelper.ApplyUnifiedRule(dDirCfg, new UnifiedRuleSpec
+            {
+                Direction = "Out",
+                Action = "Block",
+                SubjectKind = "Docker",
+                SubjectTarget = "isolated (172.17.0.3)",
+                IpOrSubnet = "*",
+                Protocol = "any",
+                Ports = "*"
+            });
+            DirectionalRuleHelper.ApplyUnifiedRule(dDirCfg, new UnifiedRuleSpec
+            {
+                Direction = "In",
+                Action = "Allow",
+                SubjectKind = "Docker",
+                SubjectTarget = "web (172.17.0.2)",
+                IpOrSubnet = "172.16.10.143",
+                Protocol = "tcp",
+                Ports = "7655"
+            });
+
+            var dInRows = DirectionalRuleHelper.ExtractRulesForDirection(dDirCfg, "In");
+            var dOutRows = DirectionalRuleHelper.ExtractRulesForDirection(dDirCfg, "Out");
+            Assert(dInRows.Exists(r => r.SourceKind == RuleSourceKind.GranularRule && r.Ports == "7655" && r.RemoteAddresses == "172.16.10.143"),
+                "Docker host-port rule with specific IP extracts into Inbound Rules");
+            Assert(dInRows.Exists(r => r.SourceKind == RuleSourceKind.DockerContainer && r.DisplayName.Contains("isolated")),
+                "Docker BlockAll container rule also extracts into Inbound Rules");
+            Assert(!dInRows.Exists(r => r.SourceKind == RuleSourceKind.DockerContainer && r.DisplayName.Contains("web")),
+                "Docker BlockInternet container rule stays Outbound-only");
+            Assert(dOutRows.Count == 3 && dOutRows.Exists(r => r.SourceKind == RuleSourceKind.DockerDefault),
+                "Outbound Rules includes both DockerContainer rules and DockerDefault policy");
+
+            var webOut = dOutRows.Find(r => r.SourceKind == RuleSourceKind.DockerContainer && r.DisplayName.Contains("web"))!;
+            DirectionalRuleHelper.ToggleEnabled(dDirCfg, webOut);
+            Assert(!dDirCfg.DockerRules.Find(x => x.ContainerName == "web")!.Enabled, "ToggleEnabled toggles DockerContainerRule");
+            DirectionalRuleHelper.ToggleAllowBlock(dDirCfg, webOut);
+            Assert(dDirCfg.DockerRules.Find(x => x.ContainerName == "web")!.OutboundPolicy == "AllowAll", "ToggleAllowBlock flips DockerContainerRule policy");
+            DirectionalRuleHelper.DeleteRule(dDirCfg, webOut);
+            Assert(!dDirCfg.DockerRules.Exists(x => x.ContainerName == "web"), "DeleteRule removes DockerContainerRule");
+
+            // Strict separation between LAN vs Public Internet IP classification
+            Assert(Utils.IsLanAddressSpec("LocalSubnet") && Utils.IsLanAddressSpec("192.168.1.5") && Utils.IsLanAddressSpec("172.16.10.143") && Utils.IsLanAddressSpec("fe80::/10"),
+                "IsLanAddressSpec identifies LocalSubnet, RFC1918, and IPv6 link-local as LAN");
+            Assert(!Utils.IsLanAddressSpec("8.8.8.8") && !Utils.IsLanAddressSpec("1.1.1.0/24") && !Utils.IsLanAddressSpec("*"),
+                "IsLanAddressSpec keeps public Internet CIDRs and wildcards separate from LAN");
+
+            // Docker Host-Port multi-IP Allow & Block + Container multi-IP Allow/Block
+            var dMultiCfg = new LinuxFwServerConfig();
+            var dMultiBind = new DockerPortBinding { ContainerName = "api", HostPort = 9000, ContainerPort = 80, Protocol = "tcp" };
+            DockerPortPolicyHelper.ApplyDockerPortPolicyToConfig(dMultiCfg, dMultiBind, "AllowAll", "");
+            DockerPortPolicyHelper.ApplyDockerPortPolicyToConfig(dMultiCfg, dMultiBind, "BlockIps", "", "45.1.2.3,45.1.2.4");
+            DockerPortPolicyHelper.ApplyDockerPortPolicyToConfig(dMultiCfg, dMultiBind, "AddAllowIps", "", "172.16.10.143,172.16.10.144");
+            string multiDesc = DockerPortPolicyHelper.DescribeDockerPortState(dMultiCfg, 9000, "tcp", out bool mBlk, out bool mAllow);
+            Assert(mBlk && mAllow && multiDesc.Contains("45.1.2.3") && multiDesc.Contains("172.16.10.143"),
+                "DockerPortPolicyHelper supports combined AddAllowIps and BlockIps on host port");
+
+            dMultiCfg.DockerRules.Add(new DockerContainerRule
+            {
+                ContainerName = "worker",
+                Address = "172.17.0.9",
+                OutboundPolicy = "BlockInternet",
+                AllowRemoteIps = "1.1.1.1,8.8.8.8",
+                BlockRemoteIps = "192.168.1.99"
+            });
+            var mOutRows = DirectionalRuleHelper.ExtractRulesForDirection(dMultiCfg, "Out");
+            Assert(mOutRows.Exists(r => r.RemoteAddresses == "1.1.1.1,8.8.8.8" && r.Action == "Allow")
+                && mOutRows.Exists(r => r.RemoteAddresses == "192.168.1.99" && r.Action == "Block")
+                && mOutRows.Exists(r => r.RemoteAddresses == "Internet (Non-LAN)" && r.Action == "Block"),
+                "DirectionalRuleHelper extracts Docker container AllowRemoteIps, BlockRemoteIps, and LAN-Only rules");
+
+            // Unified Edit round-trip: LanIpRule -> BuildEditSpec -> add Port -> UpdateExistingRule converts to GranularRule
+            var editCfg = new LinuxFwServerConfig();
+            DirectionalRuleHelper.ApplyUnifiedRule(editCfg, new UnifiedRuleSpec
+            {
+                Direction = "In",
+                Action = "Allow",
+                SubjectKind = "Global",
+                SubjectTarget = "*",
+                IpOrSubnet = "172.16.10.143",
+                Protocol = "tcp",
+                Ports = "*"
+            });
+            var origRow = DirectionalRuleHelper.ExtractRulesForDirection(editCfg, "In")[0];
+            var spec = DirectionalRuleHelper.BuildEditSpec(editCfg, origRow)!;
+            Assert(spec.IpOrSubnet == "172.16.10.143" && spec.Ports == "*", "BuildEditSpec extracts exact UnifiedRuleSpec from LanIpRule");
+            spec.Ports = "7655";
+            DirectionalRuleHelper.UpdateExistingRule(editCfg, origRow, spec);
+            var afterEdit = DirectionalRuleHelper.ExtractRulesForDirection(editCfg, "In");
+            Assert(afterEdit.Count == 1 && afterEdit[0].ConditionKind == "IP+Port" && afterEdit[0].Ports == "7655",
+                "UpdateExistingRule cleanly updates and converts rule condition shape");
+
+            // InOut port rule must split into In (LocalPorts) + Out (RemotePorts) without setting both on one rule
+            var ioCfg = new LinuxFwServerConfig();
+            DirectionalRuleHelper.ApplyUnifiedRule(ioCfg, new UnifiedRuleSpec
+            {
+                Direction = "InOut",
+                Action = "Allow",
+                SubjectKind = "Global",
+                SubjectTarget = "*",
+                IpOrSubnet = "*",
+                Protocol = "tcp",
+                Ports = "80,443"
+            });
+            var ioRules = ioCfg.AppExceptions[0].Rules!;
+            var inSplit = ioRules.Find(r => r.Direction == "In")!;
+            var outSplit = ioRules.Find(r => r.Direction == "Out")!;
+            Assert(ioRules.Count == 2 && inSplit.LocalPorts == "80,443" && inSplit.RemotePorts == null && outSplit.RemotePorts == "80,443" && outSplit.LocalPorts == null,
+                "InOut port rule splits cleanly into In(LocalPorts) and Out(RemotePorts)");
+
+            // 3-state Directional Zone Policies (BlockWithExceptions vs BlockAll vs AllowAll)
+            var zpCfg = new LinuxFwServerConfig();
+            var defZp = ZonePolicyHelper.Resolve(zpCfg);
+            Assert(defZp.InboundInternet == ZonePolicyHelper.BlockWithExceptions
+                && defZp.InboundLan == ZonePolicyHelper.BlockWithExceptions
+                && defZp.OutboundInternet == ZonePolicyHelper.BlockWithExceptions
+                && defZp.OutboundLan == ZonePolicyHelper.BlockWithExceptions,
+                "ZonePolicyHelper.Resolve defaults all 4 zones to BlockWithExceptions");
+
+            ZonePolicyHelper.Apply(zpCfg,
+                ZonePolicyHelper.BlockWithExceptions,
+                ZonePolicyHelper.AllowAll,
+                ZonePolicyHelper.BlockAll,
+                ZonePolicyHelper.BlockWithExceptions);
+            var appliedZp = ZonePolicyHelper.Resolve(zpCfg);
+            Assert(appliedZp.InboundInternet == ZonePolicyHelper.BlockWithExceptions
+                && appliedZp.InboundLan == ZonePolicyHelper.AllowAll
+                && appliedZp.OutboundInternet == ZonePolicyHelper.BlockAll
+                && appliedZp.OutboundLan == ZonePolicyHelper.BlockWithExceptions
+                && !zpCfg.BlockAllInternetInbound && !zpCfg.BlockAllLanInbound && zpCfg.BlockAllInternetOutbound && !zpCfg.AllowLocalSubnet,
+                "ZonePolicyHelper.Apply updates 3-state policies and synchronizes legacy flags");
         }
     }
 }

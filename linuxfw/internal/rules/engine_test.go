@@ -248,3 +248,118 @@ func TestStrictDefaultDenyLanAndUnpromptedPorts(t *testing.T) {
 		}
 	}
 }
+
+func TestDirectionalBlockAllLanAndInternet(t *testing.T) {
+	cfg := DefaultConfig(22)
+	cfg.BlockAllLanInbound = true
+	cfg.BlockAllInternetOutbound = true
+	cfg.AppExceptions = append(cfg.AppExceptions, model.AppException{
+		ID:          "allow-nginx",
+		SubjectKind: model.SubjectExe,
+		Target:      "/usr/sbin/nginx",
+		PolicyKind:  model.PolicyNoRestrictions,
+	})
+	now := time.Now().UTC()
+
+	// LAN Inbound blocked even for NoRestrictions app, while Protected SSH 22 stays allowed
+	if Evaluate(cfg, model.PacketContext{Direction: model.DirIn, Protocol: "TCP", RemoteIP: "172.16.1.5", LocalPort: 7655, ExePath: "/usr/sbin/nginx"}, now).Allow {
+		t.Fatalf("expected BlockAllLanInbound to block LAN inbound even with app whitelist")
+	}
+	if !Evaluate(cfg, model.PacketContext{Direction: model.DirIn, Protocol: "TCP", RemoteIP: "172.16.1.5", LocalPort: 22}, now).Allow {
+		t.Fatalf("expected ProtectedSshPort 22 allowed even when BlockAllLanInbound=true")
+	}
+	// Internet Inbound allowed for nginx, while Internet Outbound blocked
+	if !Evaluate(cfg, model.PacketContext{Direction: model.DirIn, Protocol: "TCP", RemoteIP: "8.8.8.8", LocalPort: 443, ExePath: "/usr/sbin/nginx"}, now).Allow {
+		t.Fatalf("expected Internet inbound allowed when only BlockAllLanInbound=true")
+	}
+	if Evaluate(cfg, model.PacketContext{Direction: model.DirOut, Protocol: "TCP", RemoteIP: "8.8.8.8", RemotePort: 443, ExePath: "/usr/sbin/nginx"}, now).Allow {
+		t.Fatalf("expected BlockAllInternetOutbound to block Internet outbound even with NoRestrictions")
+	}
+}
+
+func TestDockerContainerMultiIpAndLanOnly(t *testing.T) {
+	cfg := DefaultConfig(22)
+	cfg.DockerRules = append(cfg.DockerRules, model.DockerContainerRule{
+		ID:             "doc-1",
+		Enabled:        true,
+		ContainerName:  "web",
+		Address:        "172.17.0.5",
+		OutboundPolicy: "BlockInternet",
+		AllowRemoteIps: "1.1.1.1,8.8.4.4",
+		BlockRemoteIps: "192.168.1.99,45.1.2.3",
+	})
+	now := time.Now().UTC()
+
+	// Blocked remote IPs take highest precedence (even if LAN or allowed)
+	if Evaluate(cfg, model.PacketContext{Direction: model.DirOut, IsForwarded: true, Protocol: "TCP", LocalIP: "172.17.0.5", RemoteIP: "192.168.1.99", RemotePort: 80}, now).Allow {
+		t.Fatalf("expected BlockRemoteIps 192.168.1.99 dropped even under BlockInternet LAN allow")
+	}
+	// Allowed multi-IP passes even under BlockInternet
+	if !Evaluate(cfg, model.PacketContext{Direction: model.DirOut, IsForwarded: true, Protocol: "TCP", LocalIP: "172.17.0.5", RemoteIP: "8.8.4.4", RemotePort: 443}, now).Allow {
+		t.Fatalf("expected AllowRemoteIps 8.8.4.4 allowed even under BlockInternet")
+	}
+	// Non-listed Internet blocked, LAN permitted
+	if Evaluate(cfg, model.PacketContext{Direction: model.DirOut, IsForwarded: true, Protocol: "TCP", LocalIP: "172.17.0.5", RemoteIP: "9.9.9.9", RemotePort: 443}, now).Allow {
+		t.Fatalf("expected unlisted Internet IP blocked under BlockInternet")
+	}
+	if !Evaluate(cfg, model.PacketContext{Direction: model.DirOut, IsForwarded: true, Protocol: "TCP", LocalIP: "172.17.0.5", RemoteIP: "172.16.10.20", RemotePort: 5432}, now).Allow {
+		t.Fatalf("expected LAN IP permitted under BlockInternet")
+	}
+}
+
+func TestZonePoliciesWithAndWithoutExceptions(t *testing.T) {
+	cfg := DefaultConfig(22)
+	cfg.OutboundInternetPolicy = model.ZoneBlockWithExceptions
+	cfg.InboundLanPolicy = model.ZoneBlockWithExceptions
+	cfg.AppExceptions = append(cfg.AppExceptions, model.AppException{
+		ID:          "out-apt",
+		SubjectKind: model.SubjectGlobal,
+		Target:      "*",
+		PolicyKind:  model.PolicyRuleList,
+		Rules: []model.GranularRule{
+			{ID: "gr-http", Action: model.ActionAllow, Direction: model.DirOut, Protocol: "tcp", RemotePorts: "80,443"},
+			{ID: "gr-dns", Action: model.ActionAllow, Direction: model.DirOut, Protocol: "udp", RemotePorts: "53"},
+		},
+	})
+	cfg.LanRules = append(cfg.LanRules, model.LanIpRule{
+		ID:            "lan-admin",
+		Enabled:       true,
+		Address:       "172.16.10.143",
+		Protocol:      "any",
+		InboundAction: "Allow",
+	})
+	now := time.Now().UTC()
+
+	// Outbound Internet = BlockWithExceptions: allows configured 80/443 + DNS 53, blocks other Internet
+	if !Evaluate(cfg, model.PacketContext{Direction: model.DirOut, Protocol: "TCP", LocalPort: 45120, RemoteIP: "91.189.91.81", RemotePort: 80}, now).Allow {
+		t.Fatalf("expected Outbound TCP 80 allowed under OutboundInternetPolicy=BlockWithExceptions")
+	}
+	if !Evaluate(cfg, model.PacketContext{Direction: model.DirOut, Protocol: "UDP", LocalPort: 51120, RemoteIP: "8.8.8.8", RemotePort: 53}, now).Allow {
+		t.Fatalf("expected Outbound UDP 53 allowed under OutboundInternetPolicy=BlockWithExceptions")
+	}
+	if Evaluate(cfg, model.PacketContext{Direction: model.DirOut, Protocol: "TCP", LocalPort: 51121, RemoteIP: "8.8.8.8", RemotePort: 8443}, now).Allow {
+		t.Fatalf("expected unlisted Outbound port 8443 blocked under BlockWithExceptions")
+	}
+
+	// Outbound Internet = BlockAll: blocks even configured 80/443
+	cfg.OutboundInternetPolicy = model.ZoneBlockAll
+	if Evaluate(cfg, model.PacketContext{Direction: model.DirOut, Protocol: "TCP", LocalPort: 45120, RemoteIP: "91.189.91.81", RemotePort: 80}, now).Allow {
+		t.Fatalf("expected Outbound TCP 80 blocked when OutboundInternetPolicy=BlockAll")
+	}
+
+	// Inbound LAN = BlockWithExceptions vs AllowAll vs BlockAll
+	if !Evaluate(cfg, model.PacketContext{Direction: model.DirIn, Protocol: "TCP", RemoteIP: "172.16.10.143", LocalPort: 8080}, now).Allow {
+		t.Fatalf("expected whitelisted LAN IP allowed under InboundLanPolicy=BlockWithExceptions")
+	}
+	if Evaluate(cfg, model.PacketContext{Direction: model.DirIn, Protocol: "TCP", RemoteIP: "172.16.10.99", LocalPort: 8080}, now).Allow {
+		t.Fatalf("expected non-whitelisted LAN IP blocked under InboundLanPolicy=BlockWithExceptions")
+	}
+	cfg.InboundLanPolicy = model.ZoneAllowAll
+	if !Evaluate(cfg, model.PacketContext{Direction: model.DirIn, Protocol: "TCP", RemoteIP: "172.16.10.99", LocalPort: 8080}, now).Allow {
+		t.Fatalf("expected LAN IP allowed under InboundLanPolicy=AllowAll")
+	}
+	cfg.InboundLanPolicy = model.ZoneBlockAll
+	if Evaluate(cfg, model.PacketContext{Direction: model.DirIn, Protocol: "TCP", RemoteIP: "172.16.10.143", LocalPort: 8080}, now).Allow {
+		t.Fatalf("expected even whitelisted LAN IP blocked under InboundLanPolicy=BlockAll")
+	}
+}
